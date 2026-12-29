@@ -6,7 +6,7 @@ import io
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from pathlib import Path
 
 SRC_DIR = Path(__file__).resolve().parents[1] / "src"
@@ -34,6 +34,56 @@ def make_raw_repo(
 
 
 class TestStage2DailyHistory(unittest.TestCase):
+    def test_old_feed_history_and_run_keep_observed_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            for day, name, description in [
+                (1, "old", "Original"), (2, "middle", None), (4, "new", "Latest")
+            ]:
+                item = dict(make_raw_repo(1, f"org/{name}", day), description=description)
+                cli.run_once(path, run_id=str(day), observed_at=f"2026-01-0{day}T00:00:00Z",
+                             fetcher=lambda *_: [item])
+            with closing(storage.connect(path)) as conn:
+                for row in [storage.fetch_run_items(conn, "1")[0],
+                            storage.fetch_daily_history(conn, "2026-01-01")[0],
+                            storage.fetch_feed_candidates(conn, "2026-01-01")[0]]:
+                    self.assertEqual(row["full_name"], "org/old")
+                    self.assertEqual(row["html_url"], "https://github.com/org/old")
+                    self.assertEqual(row["description"], "Original")
+                self.assertIsNone(storage.fetch_feed_candidates(conn, "2026-01-02")[0]["description"])
+                missing = storage.fetch_daily_history(conn, "2026-01-03")[0]
+                self.assertEqual(missing["full_name"], "org/middle")
+                self.assertEqual(missing["status"], "missing_target_day")
+
+    def test_migrates_old_snapshot_without_inventing_description(self) -> None:
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        storage.init_db(conn)
+        conn.executescript("""
+            DROP TABLE snapshots;
+            CREATE TABLE snapshots (repo_id INTEGER, run_id TEXT, stars INTEGER,
+                                    pushed_at TEXT, observed_full_name TEXT);
+            INSERT INTO repositories VALUES (1, 'org/new', 'https://github.com/org/new', 'New');
+            INSERT INTO runs VALUES ('a', '2026-01-01T00:00:00Z', 'test', 1, 0);
+            INSERT INTO snapshots VALUES (1, 'a', 42, NULL, 'org/old');
+        """)
+        storage.init_db(conn)
+        storage.init_db(conn)
+        item = storage.fetch_run_items(conn, "a")[0]
+        self.assertEqual(item["html_url"], "https://github.com/org/old")
+        self.assertIsNone(item["description"])
+
+    def test_history_and_feed_resolve_tied_timestamps_the_same_way(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            for run, stars in [("b", 20), ("a", 10)]:
+                cli.run_once(path, run_id=run, observed_at="2026-01-01T12:00:00Z",
+                             fetcher=lambda *_: [make_raw_repo(1, "org/tool", stars)])
+            with closing(storage.connect(path)) as conn:
+                for fetch in (storage.fetch_daily_history, storage.fetch_feed_candidates):
+                    rows = fetch(conn, "2026-01-01")
+                    self.assertEqual([row["stars_today"] for row in rows], [20])
+
     def test_daily_delta_missing_days_and_renames(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "atlas.db"
