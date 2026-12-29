@@ -32,8 +32,14 @@ def init_db(conn: sqlite3.Connection) -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(snapshots)").fetchall()
         }
-        if "observed_full_name" not in columns:
-            conn.execute("ALTER TABLE snapshots ADD COLUMN observed_full_name TEXT")
+        for column in ("observed_full_name", "observed_url", "observed_description"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE snapshots ADD COLUMN {column} TEXT")
+        if "observed_url" not in columns:
+            conn.execute("""
+                UPDATE snapshots SET observed_url = 'https://github.com/' || observed_full_name
+                WHERE observed_full_name IS NOT NULL
+            """)
     conn.execute("PRAGMA foreign_keys = ON;")
 
 
@@ -94,10 +100,12 @@ def save_run(
             )
             conn.execute(
                 """
-                INSERT INTO snapshots (repo_id, run_id, stars, pushed_at, observed_full_name)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO snapshots (repo_id, run_id, stars, pushed_at, observed_full_name,
+                                       observed_url, observed_description)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (repo.repo_id, run_id, repo.stars, repo.pushed_at, repo.full_name),
+                (repo.repo_id, run_id, repo.stars, repo.pushed_at, repo.full_name,
+                 repo.html_url, repo.description),
             )
 
         conn.executemany(
@@ -127,34 +135,20 @@ def fetch_daily_history(
     """
     rows = conn.execute(
         """
-        WITH daily_ranked AS (
-            SELECT
-                s.repo_id,
-                s.stars,
-                s.pushed_at,
-                COALESCE(s.observed_full_name, r.full_name) AS observed_full_name,
-                u.observed_at,
-                substr(u.observed_at, 1, 10) AS obs_day,
-                ROW_NUMBER() OVER (
-                    PARTITION BY s.repo_id, substr(u.observed_at, 1, 10)
-                    ORDER BY u.observed_at DESC, s.run_id DESC
-                ) AS rn
-            FROM snapshots AS s
-            JOIN runs AS u ON u.run_id = s.run_id
-            JOIN repositories AS r ON r.repo_id = s.repo_id
-        ),
-        day_today AS (
-            SELECT * FROM daily_ranked
-            WHERE rn = 1 AND obs_day = :target_date
-        ),
-        day_prev AS (
-            SELECT * FROM daily_ranked
-            WHERE rn = 1 AND obs_day = date(:target_date, '-1 day')
+        WITH paired AS (
+            SELECT repo_id,
+                   MAX(CASE WHEN obs_day = :target_date THEN run_id END) AS today_id,
+                   MAX(CASE WHEN obs_day < :target_date THEN run_id END) AS prev_id
+            FROM daily_snapshots
+            WHERE obs_day IN (:target_date, date(:target_date, '-1 day'))
+            GROUP BY repo_id
         )
         SELECT
             r.repo_id,
-            r.full_name,
-            r.html_url,
+            COALESCE(t.observed_full_name, p.observed_full_name, 'ID ' || r.repo_id) AS full_name,
+            COALESCE(t.observed_url, p.observed_url) AS html_url,
+            CASE WHEN t.repo_id IS NULL THEN p.observed_description
+                 ELSE t.observed_description END AS description,
             t.stars AS stars_today,
             p.stars AS stars_prev_day,
             CASE
@@ -176,10 +170,9 @@ def fetch_daily_history(
                 WHEN t.repo_id IS NOT NULL AND p.repo_id IS NULL THEN 'missing_previous_day'
                 ELSE 'missing_target_day'
             END AS status
-        FROM repositories AS r
-        LEFT JOIN day_today AS t ON t.repo_id = r.repo_id
-        LEFT JOIN day_prev AS p ON p.repo_id = r.repo_id
-        WHERE t.repo_id IS NOT NULL OR p.repo_id IS NOT NULL
+        FROM paired AS r
+        LEFT JOIN snapshots AS t ON t.repo_id = r.repo_id AND t.run_id = r.today_id
+        LEFT JOIN snapshots AS p ON p.repo_id = r.repo_id AND p.run_id = r.prev_id
         ORDER BY
             CASE WHEN stars_delta IS NULL THEN 1 ELSE 0 END ASC,
             stars_delta DESC,
@@ -197,23 +190,7 @@ def fetch_feed_candidates(
     """Return repositories observed on target_date with first-seen day and 24h star delta."""
     rows = conn.execute(
         """
-        WITH daily_ranked AS (
-            SELECT
-                s.repo_id,
-                s.stars,
-                s.pushed_at,
-                COALESCE(s.observed_full_name, r.full_name) AS observed_full_name,
-                u.observed_at,
-                substr(u.observed_at, 1, 10) AS obs_day,
-                ROW_NUMBER() OVER (
-                    PARTITION BY s.repo_id, substr(u.observed_at, 1, 10)
-                    ORDER BY u.observed_at DESC, s.run_id DESC
-                ) AS rn
-            FROM snapshots AS s
-            JOIN runs AS u ON u.run_id = s.run_id
-            JOIN repositories AS r ON r.repo_id = s.repo_id
-        ),
-        first_seen AS (
+        WITH first_seen AS (
             SELECT
                 s.repo_id,
                 MIN(substr(u.observed_at, 1, 10)) AS first_seen_day
@@ -222,18 +199,16 @@ def fetch_feed_candidates(
             GROUP BY s.repo_id
         ),
         day_today AS (
-            SELECT * FROM daily_ranked
-            WHERE rn = 1 AND obs_day = :target_date
+            SELECT * FROM daily_snapshots WHERE obs_day = :target_date
         ),
         day_prev AS (
-            SELECT * FROM daily_ranked
-            WHERE rn = 1 AND obs_day = date(:target_date, '-1 day')
+            SELECT * FROM daily_snapshots WHERE obs_day = date(:target_date, '-1 day')
         )
         SELECT
             r.repo_id,
-            r.full_name,
-            r.html_url,
-            r.description,
+            t.observed_full_name AS full_name,
+            t.observed_url AS html_url,
+            t.observed_description AS description,
             t.stars AS stars_today,
             p.stars AS stars_prev_day,
             CASE
@@ -247,6 +222,7 @@ def fetch_feed_candidates(
         JOIN repositories AS r ON r.repo_id = t.repo_id
         JOIN first_seen AS fs ON fs.repo_id = t.repo_id
         LEFT JOIN day_prev AS p ON p.repo_id = t.repo_id
+        WHERE t.observed_url IS NOT NULL AND t.observed_full_name IS NOT NULL
         ORDER BY r.repo_id ASC
         """,
         {"target_date": target_date},
@@ -297,9 +273,9 @@ def fetch_run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, obj
         """
         SELECT
             r.repo_id,
-            r.full_name,
-            r.html_url,
-            r.description,
+            s.observed_full_name AS full_name,
+            s.observed_url AS html_url,
+            s.observed_description AS description,
             s.stars,
             s.pushed_at,
             u.observed_at
