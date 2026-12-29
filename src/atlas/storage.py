@@ -168,6 +168,106 @@ def fetch_daily_history(
     return [dict(row) for row in rows]
 
 
+def fetch_feed_candidates(
+    conn: sqlite3.Connection,
+    target_date: str,
+) -> list[dict[str, object]]:
+    """Return repositories observed on target_date with first-seen day and 24h star delta."""
+    rows = conn.execute(
+        """
+        WITH daily_ranked AS (
+            SELECT
+                s.repo_id,
+                s.stars,
+                s.pushed_at,
+                COALESCE(s.observed_full_name, r.full_name) AS observed_full_name,
+                u.observed_at,
+                substr(u.observed_at, 1, 10) AS obs_day,
+                ROW_NUMBER() OVER (
+                    PARTITION BY s.repo_id, substr(u.observed_at, 1, 10)
+                    ORDER BY u.observed_at DESC, s.run_id DESC
+                ) AS rn
+            FROM snapshots AS s
+            JOIN runs AS u ON u.run_id = s.run_id
+            JOIN repositories AS r ON r.repo_id = s.repo_id
+        ),
+        first_seen AS (
+            SELECT
+                s.repo_id,
+                MIN(substr(u.observed_at, 1, 10)) AS first_seen_day
+            FROM snapshots AS s
+            JOIN runs AS u ON u.run_id = s.run_id
+            GROUP BY s.repo_id
+        ),
+        day_today AS (
+            SELECT * FROM daily_ranked
+            WHERE rn = 1 AND obs_day = :target_date
+        ),
+        day_prev AS (
+            SELECT * FROM daily_ranked
+            WHERE rn = 1 AND obs_day = date(:target_date, '-1 day')
+        )
+        SELECT
+            r.repo_id,
+            r.full_name,
+            r.html_url,
+            r.description,
+            t.stars AS stars_today,
+            p.stars AS stars_prev_day,
+            CASE
+                WHEN p.stars IS NOT NULL THEN t.stars - p.stars
+                ELSE NULL
+            END AS stars_delta,
+            t.pushed_at,
+            fs.first_seen_day
+        FROM day_today AS t
+        JOIN repositories AS r ON r.repo_id = t.repo_id
+        JOIN first_seen AS fs ON fs.repo_id = t.repo_id
+        LEFT JOIN day_prev AS p ON p.repo_id = t.repo_id
+        ORDER BY r.repo_id ASC
+        """,
+        {"target_date": target_date},
+    ).fetchall()
+    return [dict(row) for row in rows]
+
+
+def fetch_recent_exposed_ids(
+    conn: sqlite3.Connection,
+    feed_date: str,
+    cooldown_days: int = 7,
+) -> set[int]:
+    """Return repo_ids already shown in the feed within the previous cooldown_days."""
+    if cooldown_days <= 0:
+        return set()
+    rows = conn.execute(
+        """
+        SELECT DISTINCT repo_id
+        FROM feed_exposures
+        WHERE feed_date < :feed_date
+          AND feed_date >= date(:feed_date, :window)
+        """,
+        {"feed_date": feed_date, "window": f"-{cooldown_days} day"},
+    ).fetchall()
+    return {int(row["repo_id"]) for row in rows}
+
+
+def record_feed_exposures(
+    conn: sqlite3.Connection,
+    feed_date: str,
+    entries: Iterable[tuple[int, str]],
+) -> None:
+    """Persist (repo_id, section) pairs shown on feed_date to limit repeat appearances."""
+    with conn:
+        for repo_id, section in entries:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO feed_exposures (repo_id, feed_date, section)
+                VALUES (?, ?, ?)
+                """,
+                (repo_id, feed_date, section),
+            )
+
+
 def fetch_run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, object]]:
     """Return repositories and snapshot metrics for a specific run."""
     rows = conn.execute(

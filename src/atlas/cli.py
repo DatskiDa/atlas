@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 
-from atlas import storage
+from atlas import feed, storage
 from compass.validation import RejectedRecord, validate_batch
 from voyager.github import (
     DEFAULT_QUERY,
@@ -180,6 +180,40 @@ def format_output(
     return "\n".join(lines)
 
 
+def format_feed_output(daily_feed: feed.DailyFeed) -> str:
+    """Format daily feed with separate new finds and growing project sections."""
+    lines = [
+        f"Atlas · ежедневная лента (UTC день: {daily_feed.target_date})",
+        "",
+        "## Новые находки",
+    ]
+
+    if not daily_feed.new_finds:
+        lines.append("Нет новых находок за этот день.")
+    else:
+        for idx, item in enumerate(daily_feed.new_finds, start=1):
+            lines.append(f"{idx}. {sanitize_text(item.full_name)}  [stars: {item.stars}]")
+            lines.append(f"   {sanitize_text(item.description)}")
+            lines.append(f"   Почему в ленте: {sanitize_text(item.selection_reason)}")
+            lines.append(f"   Проверка: {item.security_status} | {sanitize_text(item.html_url)}")
+
+    lines.append("")
+    lines.append("## Растущие проекты")
+
+    if not daily_feed.growing:
+        lines.append("Нет проектов с подтверждённым ростом за сутки.")
+    else:
+        for idx, item in enumerate(daily_feed.growing, start=1):
+            lines.append(
+                f"{idx}. {sanitize_text(item.full_name)}  [stars: {item.stars} | +{item.stars_delta}]"
+            )
+            lines.append(f"   {sanitize_text(item.description)}")
+            lines.append(f"   Почему в ленте: {sanitize_text(item.selection_reason)}")
+            lines.append(f"   Проверка: {item.security_status} | {sanitize_text(item.html_url)}")
+
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="atlas",
@@ -211,12 +245,45 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="YYYY-MM-DD",
         help="Показать суточную историю звёзд за указанный календарный день UTC.",
     )
+    parser.add_argument(
+        "--feed",
+        metavar="YYYY-MM-DD",
+        help="Собрать дневную ленту (новые находки и растущие проекты) за день UTC.",
+    )
+    parser.add_argument(
+        "--cooldown-days",
+        type=int,
+        default=7,
+        help="Сколько дней не повторять уже показанный в ленте проект (по умолчанию 7).",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.feed:
+        try:
+            datetime.strptime(args.feed, "%Y-%m-%d")
+        except ValueError:
+            print("Ошибка: дата для --feed должна быть в формате YYYY-MM-DD.", file=sys.stderr)
+            return 1
+
+        conn = storage.connect(args.db)
+        try:
+            storage.init_db(conn)
+            daily_feed = feed.build_daily_feed(
+                conn,
+                target_date=args.feed,
+                cooldown_days=args.cooldown_days,
+                record_exposure=True,
+            )
+        finally:
+            conn.close()
+
+        print(format_feed_output(daily_feed))
+        return 0
 
     if args.history:
         try:
