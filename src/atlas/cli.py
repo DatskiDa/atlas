@@ -14,6 +14,7 @@ from atlas import feed, storage
 from compass.validation import RejectedRecord, validate_batch
 from voyager.github import (
     DEFAULT_QUERY,
+    FetchFailure,
     VoyagerError,
     fetch_repositories_by_ids,
     search_repositories,
@@ -42,6 +43,7 @@ class RunResult:
     observed_at: str
     accepted: int
     rejections: list[RejectedRecord]
+    failures: tuple[FetchFailure, ...] = ()
 
 
 def _save_batch(
@@ -50,8 +52,10 @@ def _save_batch(
     observed_at: str,
     query: str,
     raw_items: list[dict[str, object]],
+    failures: tuple[FetchFailure, ...] = (),
 ) -> RunResult:
     result = validate_batch(raw_items)
+    unavailable = {item.repo_id for item in failures if item.unavailable}
 
     conn = storage.connect(db_path)
     try:
@@ -62,13 +66,14 @@ def _save_batch(
             observed_at=observed_at,
             query=query,
             records=result.accepted,
-            hidden_ids=result.hidden_ids,
+            hidden_ids=result.hidden_ids | unavailable,
+            failures=failures,
             rejections=result.rejected,
         )
     finally:
         conn.close()
 
-    return RunResult(run_id, observed_at, len(result.accepted), result.rejected)
+    return RunResult(run_id, observed_at, len(result.accepted), result.rejected, failures)
 
 
 def run_once(
@@ -97,7 +102,6 @@ def refresh_known(
     """Refresh snapshots for all repository IDs already present in SQLite."""
     actual_run_id = run_id or uuid.uuid4().hex
     actual_observed_at = observed_at or utc_now_iso()
-    actual_fetcher = fetcher or fetch_repositories_by_ids
 
     conn = storage.connect(db_path)
     try:
@@ -109,8 +113,14 @@ def refresh_known(
     if not known_ids:
         return RunResult(actual_run_id, actual_observed_at, 0, [])
 
-    raw_items = actual_fetcher(known_ids)
-    return _save_batch(db_path, actual_run_id, actual_observed_at, REFRESH_QUERY, raw_items)
+    failures: list[FetchFailure] = []
+    if fetcher is None:
+        raw_items = fetch_repositories_by_ids(known_ids, on_failure=failures.append)
+    else:
+        raw_items = fetcher(known_ids)
+    return _save_batch(
+        db_path, actual_run_id, actual_observed_at, REFRESH_QUERY, raw_items, tuple(failures)
+    )
 
 
 def format_history_output(rows: list[dict[str, object]], target_date: str) -> str:
@@ -310,7 +320,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.refresh_known:
             result = refresh_known(db_path=args.db)
             query = REFRESH_QUERY
-            if not result.accepted and not result.rejections:
+            if not result.accepted and not result.rejections and not result.failures:
                 print("В локальной базе пока нет известных проектов для обновления.")
                 return 0
         else:
@@ -331,7 +341,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         items, observed_at=result.observed_at, query=query,
         rejected_count=len(result.rejections), rejected_records=result.rejections,
     ))
-    return 0
+    skipped = 0
+    for failure in result.failures:
+        if failure.attempted:
+            print(f"Voyager · ID {failure.repo_id}: {sanitize_text(failure.reason)}", file=sys.stderr)
+        else:
+            skipped += 1
+    if skipped:
+        print(f"Без запроса осталось проектов: {skipped}", file=sys.stderr)
+    return 2 if result.failures else 0
 
 
 if __name__ == "__main__":

@@ -64,3 +64,12 @@ CREATE TABLE IF NOT EXISTS validation_errors (
     reason TEXT NOT NULL,
     PRIMARY KEY (run_id, record_index)
 );
+
+CREATE TABLE IF NOT EXISTS ingestion_errors (
+    run_id TEXT NOT NULL REFERENCES runs(run_id),
+    repo_id INTEGER NOT NULL REFERENCES repositories(repo_id),
+    attempted INTEGER NOT NULL CHECK (attempted IN (0, 1)),
+    http_status INTEGER,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (run_id, repo_id)
+);

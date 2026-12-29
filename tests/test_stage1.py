@@ -17,6 +17,7 @@ if str(SRC_DIR) not in sys.path:
 from atlas import cli, storage
 from compass.validation import validate_batch
 from voyager.github import VoyagerError
+from voyager import github
 
 
 def make_raw_repo(
@@ -94,6 +95,50 @@ class TestCompassValidation(unittest.TestCase):
 
 
 class TestAtlasStorageAndCli(unittest.TestCase):
+    def test_rate_limit_preserves_success_and_records_unattempted_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            items = [make_raw_repo(repo_id=i) for i in (1, 2, 3)]
+            cli.run_once(path, fetcher=lambda *_: items)
+            responses = [items[0], github.VoyagerRateLimitError("limit", status=403)]
+            with mock.patch.object(github, "fetch_repository_by_id", side_effect=responses) as fetch:
+                result = cli.refresh_known(path, run_id="limited")
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(result.accepted, 1)
+            conn = storage.connect(path)
+            try:
+                rows = conn.execute(
+                    "SELECT repo_id, attempted, http_status FROM ingestion_errors "
+                    "WHERE run_id = 'limited' ORDER BY repo_id"
+                )
+                self.assertEqual([tuple(r) for r in rows], [(2, 1, 403), (3, 0, None)])
+                self.assertEqual(len(storage.fetch_run_items(conn, "limited")), 1)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM public_repositories").fetchone()[0], 3)
+            finally:
+                conn.close()
+
+    def test_refresh_continues_after_unavailable_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            items = [make_raw_repo(repo_id=i) for i in (1, 2, 3)]
+            cli.run_once(path, fetcher=lambda *_: items, run_id="seed")
+            errors = io.StringIO()
+            responses = [items[0], github.VoyagerHTTPError(404), items[2]]
+            with mock.patch.object(github, "fetch_repository_by_id", side_effect=responses), \
+                    redirect_stderr(errors), redirect_stdout(io.StringIO()):
+                code = cli.main(["--db", str(path), "--refresh-known"])
+            self.assertEqual(code, 2)
+            self.assertIn("ID 2", errors.getvalue())
+            self.assertIn("404", errors.getvalue())
+            conn = storage.connect(path)
+            try:
+                self.assertEqual(storage.list_known_repo_ids(conn), [1, 2, 3])
+                for query in ("SELECT repo_id FROM snapshots WHERE run_id != 'seed'",
+                              "SELECT repo_id FROM public_repositories"):
+                    self.assertEqual({r[0] for r in conn.execute(query)}, {1, 3})
+            finally:
+                conn.close()
+
     def test_rejection_log_is_idempotent_and_does_not_store_private_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "atlas.db"
