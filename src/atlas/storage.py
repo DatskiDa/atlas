@@ -32,8 +32,14 @@ def init_db(conn: sqlite3.Connection) -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(snapshots)").fetchall()
         }
-        if "observed_full_name" not in columns:
-            conn.execute("ALTER TABLE snapshots ADD COLUMN observed_full_name TEXT")
+        for column in ("observed_full_name", "observed_url", "observed_description"):
+            if column not in columns:
+                conn.execute(f"ALTER TABLE snapshots ADD COLUMN {column} TEXT")
+        if "observed_url" not in columns:
+            conn.execute("""
+                UPDATE snapshots SET observed_url = 'https://github.com/' || observed_full_name
+                WHERE observed_full_name IS NOT NULL
+            """)
     conn.execute("PRAGMA foreign_keys = ON;")
 
 
@@ -94,10 +100,12 @@ def save_run(
             )
             conn.execute(
                 """
-                INSERT INTO snapshots (repo_id, run_id, stars, pushed_at, observed_full_name)
-                VALUES (?, ?, ?, ?, ?)
+                INSERT INTO snapshots (repo_id, run_id, stars, pushed_at, observed_full_name,
+                                       observed_url, observed_description)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
-                (repo.repo_id, run_id, repo.stars, repo.pushed_at, repo.full_name),
+                (repo.repo_id, run_id, repo.stars, repo.pushed_at, repo.full_name,
+                 repo.html_url, repo.description),
             )
 
         conn.executemany(
@@ -132,7 +140,7 @@ def fetch_daily_history(
                 s.repo_id,
                 s.stars,
                 s.pushed_at,
-                COALESCE(s.observed_full_name, r.full_name) AS observed_full_name,
+                s.observed_full_name, s.observed_url, s.observed_description,
                 u.observed_at,
                 substr(u.observed_at, 1, 10) AS obs_day,
                 ROW_NUMBER() OVER (
@@ -153,8 +161,10 @@ def fetch_daily_history(
         )
         SELECT
             r.repo_id,
-            r.full_name,
-            r.html_url,
+            COALESCE(t.observed_full_name, p.observed_full_name, 'ID ' || r.repo_id) AS full_name,
+            COALESCE(t.observed_url, p.observed_url) AS html_url,
+            CASE WHEN t.repo_id IS NULL THEN p.observed_description
+                 ELSE t.observed_description END AS description,
             t.stars AS stars_today,
             p.stars AS stars_prev_day,
             CASE
@@ -202,7 +212,7 @@ def fetch_feed_candidates(
                 s.repo_id,
                 s.stars,
                 s.pushed_at,
-                COALESCE(s.observed_full_name, r.full_name) AS observed_full_name,
+                s.observed_full_name, s.observed_url, s.observed_description,
                 u.observed_at,
                 substr(u.observed_at, 1, 10) AS obs_day,
                 ROW_NUMBER() OVER (
@@ -231,9 +241,9 @@ def fetch_feed_candidates(
         )
         SELECT
             r.repo_id,
-            r.full_name,
-            r.html_url,
-            r.description,
+            t.observed_full_name AS full_name,
+            t.observed_url AS html_url,
+            t.observed_description AS description,
             t.stars AS stars_today,
             p.stars AS stars_prev_day,
             CASE
@@ -247,6 +257,7 @@ def fetch_feed_candidates(
         JOIN repositories AS r ON r.repo_id = t.repo_id
         JOIN first_seen AS fs ON fs.repo_id = t.repo_id
         LEFT JOIN day_prev AS p ON p.repo_id = t.repo_id
+        WHERE t.observed_url IS NOT NULL AND t.observed_full_name IS NOT NULL
         ORDER BY r.repo_id ASC
         """,
         {"target_date": target_date},
@@ -297,9 +308,9 @@ def fetch_run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, obj
         """
         SELECT
             r.repo_id,
-            r.full_name,
-            r.html_url,
-            r.description,
+            s.observed_full_name AS full_name,
+            s.observed_url AS html_url,
+            s.observed_description AS description,
             s.stars,
             s.pushed_at,
             u.observed_at

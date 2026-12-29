@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
     stars INTEGER NOT NULL,
     pushed_at TEXT,
     observed_full_name TEXT,
+    observed_url TEXT,
+    observed_description TEXT,
     PRIMARY KEY (repo_id, run_id),
     FOREIGN KEY (repo_id) REFERENCES repositories(repo_id),
     FOREIGN KEY (run_id) REFERENCES runs(run_id)
