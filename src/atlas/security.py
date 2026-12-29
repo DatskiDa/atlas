@@ -42,7 +42,9 @@ def inspect_dependency_manifest(
     if len(content.encode("utf-8")) > MAX_MANIFEST_BYTES:
         return "error", f"Файл {filename} превышает лимит размера ({MAX_MANIFEST_BYTES} байт)."
 
-    advisories = {k.lower(): v for k, v in (known_advisories or {}).items()}
+    if not known_advisories:
+        return "error", "База предупреждений недоступна или пуста."
+    advisories = {k.lower(): v for k, v in known_advisories.items()}
     findings: list[str] = []
     warnings: list[str] = []
 
@@ -143,9 +145,9 @@ def version_statuses(
         rows = conn.execute(
             f"""
             WITH wanted(repo_id, version_ref) AS (VALUES {placeholders})
-            SELECT r.repo_id, r.status, r.summary, r.checked_at, r.scope
+            SELECT r.repo_id, r.check_kind, r.status, r.summary, r.checked_at, r.scope
             FROM wanted JOIN security_reports AS r USING (repo_id, version_ref)
-            ORDER BY r.checked_at DESC, r.report_id DESC
+            ORDER BY r.checked_at DESC, r.rowid DESC
             """,
             [value for pair in batch for value in pair],
         )
@@ -158,17 +160,23 @@ def _summarize(rows: list[sqlite3.Row]) -> tuple[str, bool]:
     if not rows:
         return UNVERIFIED_LABEL, False
 
+    latest = {}
+    completed = {}
     for row in rows:
+        key = (row["check_kind"], row["scope"])
+        latest.setdefault(key, row)
+        if row["status"] != "error":
+            completed.setdefault(key, row)
+
+    # An interrupted recheck cannot clear a previous critical finding.
+    for row in completed.values():
         if row["status"] == "critical":
-            return f"Исключён (критическая находка: {row['summary']})", True
+            return f"Исключён ({row['scope']}, {row['checked_at']}): {row['summary']}", True
 
-    for row in rows:
-        if row["status"] == "warning":
-            return f"Предупреждение ({row['scope']}, {row['checked_at']}): {row['summary']}", False
-
-    for row in rows:
-        if row["status"] == "no_findings":
-            return f"Проверено ({row['scope']}, {row['checked_at']}): обнаружений нет (не гарантирует безопасность)", False
-
-    latest = rows[0]
-    return f"Ошибка проверки ({latest['scope']}): {latest['summary']}", False
+    labels = {"error": "Ошибка проверки", "warning": "Предупреждение",
+              "no_findings": "Проверено"}
+    parts = [
+        f"{labels[row['status']]} ({row['scope']}, {row['checked_at']}): {row['summary']}"
+        for row in latest.values()
+    ]
+    return " | ".join(parts), False

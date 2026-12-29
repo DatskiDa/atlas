@@ -32,6 +32,33 @@ def make_raw_repo(
 
 
 class TestStage5Security(unittest.TestCase):
+    def test_missing_advisories_are_not_a_clean_scan(self) -> None:
+        for missing in (None, {}):
+            status, _ = security.inspect_dependency_manifest("requirements.txt", "demo==1.0", missing)
+            self.assertEqual(status, "error")
+
+    def test_latest_result_per_scope_and_unresolved_critical(self) -> None:
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        storage.init_db(conn)
+        conn.execute("INSERT INTO repositories VALUES (1, 'org/demo', 'https://github.com/org/demo', NULL)")
+
+        def add(day, status, scope="requirements.txt"):
+            security.save_security_report(conn, security.SecurityReport(
+                str(day), 1, "a" * 40, "dependencies", f"2026-01-0{day}T00:00:00Z",
+                scope, status, "result",
+            ))
+            return security.get_version_security_status(conn, 1, "a" * 40)
+
+        add(1, "no_findings")
+        self.assertIn("Ошибка", add(2, "error")[0])
+        self.assertIn("Ошибка", add(3, "no_findings", "package.json")[0])
+        self.assertTrue(add(4, "critical")[1])
+        self.assertTrue(add(5, "error")[1])
+        self.assertFalse(add(6, "no_findings")[1])
+        self.assertFalse(add(8, "warning", "other")[1])
+        self.assertIn("Предупреждение", add(7, "no_findings")[0])
+
     def test_static_manifest_inspection(self) -> None:
         advisories = {"vulnerable-pkg==1.0.0": "CVE-2026-0001 remote code execution"}
 
