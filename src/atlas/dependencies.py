@@ -4,21 +4,21 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
+import subprocess
+import sys
+from pathlib import Path
 import urllib.request
 from http.client import HTTPException
 from urllib.error import HTTPError
 
-MAX_MANIFEST_BYTES = 512 * 1024
+from atlas.check_worker import MAX_ASSET_BYTES, MAX_MANIFEST_BYTES, CheckError
 
 OSV_URL = "https://api.osv.dev/v1/querybatch"
 GITHUB = "https://api.github.com"
 MANIFESTS = ("requirements.txt", "package.json")
 MAX_PACKAGES = 100
-
-
-class CheckError(Exception):
-    """The requested coverage could not be established."""
 
 
 def _request(url: str, payload: dict | None = None) -> dict:
@@ -73,42 +73,32 @@ def read_manifest(repo: dict, filename: str) -> str:
         raise CheckError("Ошибка декодирования манифеста.") from exc
 
 
+def run_worker(task: str, data: bytes) -> list:
+    limit = MAX_ASSET_BYTES if task == "asset" else MAX_MANIFEST_BYTES
+    if len(data) > limit:
+        raise CheckError("Файл превышает лимит.")
+    # No project search path, user site packages, credentials or inherited stdin.
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("check_worker.py")), task],
+            input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=15, env=env, check=True,
+        )
+        result = json.loads(proc.stdout)
+    except (subprocess.SubprocessError, OSError, ValueError) as exc:
+        raise CheckError("Проверка прервана или исчерпан лимит ресурсов.") from exc
+    if not isinstance(result, list) or len(result) != 2:
+        raise CheckError(result.get("error", "Ошибка проверки.") if isinstance(result, dict)
+                         else "Некорректный ответ процесса.")
+    return result
+
+
 def pinned_packages(filename: str, content: str) -> tuple[list[tuple[str, str]], int]:
-    """Return supported name/version pairs and the number of skipped declarations."""
-    if len(content.encode("utf-8")) > MAX_MANIFEST_BYTES:
-        raise CheckError("Превышен лимит размера манифеста.")
-    pairs = []
-    skipped = 0
-    if filename == "requirements.txt":
-        for line in content.splitlines():
-            line = line.partition("#")[0].strip()
-            if not line:
-                continue
-            match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*(\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?)", line)
-            if match:
-                pairs.append(match.groups())
-            else:
-                skipped += 1
-    elif filename == "package.json":
-        try:
-            data = json.loads(content)
-        except (ValueError, RecursionError) as exc:
-            raise CheckError("Некорректный package.json.") from exc
-        if not isinstance(data, dict):
-            raise CheckError("Некорректный package.json.")
-        for key in ("dependencies", "devDependencies"):
-            deps = data.get(key, {})
-            if not isinstance(deps, dict):
-                raise CheckError(f"Некорректная секция {key}.")
-            for name, version in deps.items():
-                if (re.fullmatch(r"(@[\w.-]+/)?[\w.-]+", name, re.ASCII)
-                        and isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+", version)):
-                    pairs.append((name, version))
-                else:
-                    skipped += 1
-    else:
+    if filename not in MANIFESTS:
         raise CheckError("Формат не поддерживается.")
-    return list(dict.fromkeys(pairs)), skipped
+    pairs, skipped = run_worker(filename, content.encode("utf-8"))
+    return [(name, version) for name, version in pairs], skipped
 
 
 def check_osv(filename: str, content: str) -> tuple[str, str]:
