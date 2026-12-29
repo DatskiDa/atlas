@@ -23,10 +23,16 @@ def connect(db_path: Path | str) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
-    """Create tables if they do not exist."""
+    """Create tables if they do not exist and apply lightweight schema migrations."""
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with conn:
         conn.executescript(schema_sql)
+        columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(snapshots)").fetchall()
+        }
+        if "observed_full_name" not in columns:
+            conn.execute("ALTER TABLE snapshots ADD COLUMN observed_full_name TEXT")
     conn.execute("PRAGMA foreign_keys = ON;")
 
 
@@ -74,13 +80,92 @@ def save_run(
             )
             conn.execute(
                 """
-                INSERT INTO snapshots (repo_id, run_id, stars, pushed_at)
-                VALUES (?, ?, ?, ?)
+                INSERT INTO snapshots (repo_id, run_id, stars, pushed_at, observed_full_name)
+                VALUES (?, ?, ?, ?, ?)
                 """,
-                (repo.repo_id, run_id, repo.stars, repo.pushed_at),
+                (repo.repo_id, run_id, repo.stars, repo.pushed_at, repo.full_name),
             )
 
     return True
+
+
+def list_known_repo_ids(conn: sqlite3.Connection) -> list[int]:
+    """Return all repository IDs currently stored in the database."""
+    rows = conn.execute("SELECT repo_id FROM repositories ORDER BY repo_id ASC").fetchall()
+    return [int(row["repo_id"]) for row in rows]
+
+
+def fetch_daily_history(
+    conn: sqlite3.Connection,
+    target_date: str,
+) -> list[dict[str, object]]:
+    """Compare the latest UTC snapshots of target_date and the previous UTC calendar day.
+
+    Returns rows with star deltas, missing-day status, and rename detection.
+    """
+    rows = conn.execute(
+        """
+        WITH daily_ranked AS (
+            SELECT
+                s.repo_id,
+                s.stars,
+                s.pushed_at,
+                COALESCE(s.observed_full_name, r.full_name) AS observed_full_name,
+                u.observed_at,
+                substr(u.observed_at, 1, 10) AS obs_day,
+                ROW_NUMBER() OVER (
+                    PARTITION BY s.repo_id, substr(u.observed_at, 1, 10)
+                    ORDER BY u.observed_at DESC, s.run_id DESC
+                ) AS rn
+            FROM snapshots AS s
+            JOIN runs AS u ON u.run_id = s.run_id
+            JOIN repositories AS r ON r.repo_id = s.repo_id
+        ),
+        day_today AS (
+            SELECT * FROM daily_ranked
+            WHERE rn = 1 AND obs_day = :target_date
+        ),
+        day_prev AS (
+            SELECT * FROM daily_ranked
+            WHERE rn = 1 AND obs_day = date(:target_date, '-1 day')
+        )
+        SELECT
+            r.repo_id,
+            r.full_name,
+            r.html_url,
+            t.stars AS stars_today,
+            p.stars AS stars_prev_day,
+            CASE
+                WHEN t.stars IS NOT NULL AND p.stars IS NOT NULL
+                THEN t.stars - p.stars
+                ELSE NULL
+            END AS stars_delta,
+            p.observed_full_name AS prev_full_name,
+            t.observed_full_name AS today_full_name,
+            CASE
+                WHEN t.observed_full_name IS NOT NULL
+                 AND p.observed_full_name IS NOT NULL
+                 AND t.observed_full_name != p.observed_full_name
+                THEN 1
+                ELSE 0
+            END AS renamed,
+            CASE
+                WHEN t.repo_id IS NOT NULL AND p.repo_id IS NOT NULL THEN 'ok'
+                WHEN t.repo_id IS NOT NULL AND p.repo_id IS NULL THEN 'missing_previous_day'
+                ELSE 'missing_target_day'
+            END AS status
+        FROM repositories AS r
+        LEFT JOIN day_today AS t ON t.repo_id = r.repo_id
+        LEFT JOIN day_prev AS p ON p.repo_id = r.repo_id
+        WHERE t.repo_id IS NOT NULL OR p.repo_id IS NOT NULL
+        ORDER BY
+            CASE WHEN stars_delta IS NULL THEN 1 ELSE 0 END ASC,
+            stars_delta DESC,
+            r.repo_id ASC
+        """,
+        {"target_date": target_date},
+    ).fetchall()
+    return [dict(row) for row in rows]
 
 
 def fetch_run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, object]]:

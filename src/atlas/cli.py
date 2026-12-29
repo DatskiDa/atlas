@@ -11,9 +11,15 @@ from typing import Callable, Sequence
 
 from atlas import storage
 from compass.validation import validate_batch
-from voyager.github import DEFAULT_QUERY, VoyagerError, search_repositories
+from voyager.github import (
+    DEFAULT_QUERY,
+    VoyagerError,
+    fetch_repositories_by_ids,
+    search_repositories,
+)
 
 DEFAULT_DB_PATH = Path("data") / "atlas.db"
+REFRESH_QUERY = "refresh:known"
 
 
 def sanitize_text(text: str | None) -> str:
@@ -60,6 +66,80 @@ def run_once(
         conn.close()
 
     return actual_run_id, actual_observed_at, len(result.accepted), len(result.rejected)
+
+
+def refresh_known(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    run_id: str | None = None,
+    observed_at: str | None = None,
+    fetcher: Callable[[list[int]], list[dict[str, object]]] | None = None,
+) -> tuple[str, str, int, int]:
+    """Refresh snapshots for all repository IDs already present in SQLite."""
+    actual_run_id = run_id or uuid.uuid4().hex
+    actual_observed_at = observed_at or utc_now_iso()
+    actual_fetcher = fetcher or fetch_repositories_by_ids
+
+    conn = storage.connect(db_path)
+    try:
+        storage.init_db(conn)
+        known_ids = storage.list_known_repo_ids(conn)
+    finally:
+        conn.close()
+
+    if not known_ids:
+        return actual_run_id, actual_observed_at, 0, 0
+
+    raw_items = actual_fetcher(known_ids)
+    result = validate_batch(raw_items)
+
+    conn = storage.connect(db_path)
+    try:
+        storage.init_db(conn)
+        storage.save_run(
+            conn=conn,
+            run_id=actual_run_id,
+            observed_at=actual_observed_at,
+            query=REFRESH_QUERY,
+            records=result.accepted,
+            rejected_count=len(result.rejected),
+        )
+    finally:
+        conn.close()
+
+    return actual_run_id, actual_observed_at, len(result.accepted), len(result.rejected)
+
+
+def format_history_output(rows: list[dict[str, object]], target_date: str) -> str:
+    """Format daily star delta history (target_date vs previous UTC calendar day)."""
+    lines = [
+        f"Atlas · суточная история звёзд (UTC день: {target_date})",
+        "",
+    ]
+
+    if not rows:
+        lines.append("За выбранный день и предыдущие сутки наблюдений нет.")
+        return "\n".join(lines)
+
+    for idx, row in enumerate(rows, start=1):
+        full_name = sanitize_text(str(row["full_name"]))
+        stars_today = row["stars_today"]
+        delta = row["stars_delta"]
+        stars_label = str(stars_today) if stars_today is not None else "нет данных"
+        if delta is None:
+            delta_label = "нет данных"
+        else:
+            delta_int = int(delta)
+            delta_label = f"+{delta_int}" if delta_int > 0 else str(delta_int)
+
+        line = f"{idx}. {full_name}  [stars: {stars_label} | delta 24h: {delta_label}]"
+        if row["renamed"]:
+            old_name = sanitize_text(str(row["prev_full_name"]))
+            new_name = sanitize_text(str(row["today_full_name"]))
+            line += f"  (переименован: {old_name} -> {new_name})"
+        lines.append(line)
+        lines.append(f"   {sanitize_text(str(row['html_url']))}")
+
+    return "\n".join(lines)
 
 
 def format_output(
@@ -115,12 +195,60 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_DB_PATH),
         help="Путь к файлу SQLite (по умолчанию data/atlas.db).",
     )
+    parser.add_argument(
+        "--refresh-known",
+        action="store_true",
+        help="Обновить снимки для всех уже известных repo_id из локальной базы.",
+    )
+    parser.add_argument(
+        "--history",
+        metavar="YYYY-MM-DD",
+        help="Показать суточную историю звёзд за указанный календарный день UTC.",
+    )
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.history:
+        try:
+            datetime.strptime(args.history, "%Y-%m-%d")
+        except ValueError:
+            print("Ошибка: дата для --history должна быть в формате YYYY-MM-DD.", file=sys.stderr)
+            return 1
+
+        conn = storage.connect(args.db)
+        try:
+            storage.init_db(conn)
+            rows = storage.fetch_daily_history(conn, args.history)
+        finally:
+            conn.close()
+
+        print(format_history_output(rows, target_date=args.history))
+        return 0
+
+    if args.refresh_known:
+        try:
+            run_id, observed_at, accepted, rejected = refresh_known(db_path=args.db)
+        except (VoyagerError, ValueError) as exc:
+            print(f"Ошибка обновления известных проектов: {exc}", file=sys.stderr)
+            print("Предыдущие данные в локальной базе не изменены.", file=sys.stderr)
+            return 1
+
+        if accepted == 0 and rejected == 0:
+            print("В локальной базе пока нет известных проектов для обновления.")
+            return 0
+
+        conn = storage.connect(args.db)
+        try:
+            items = storage.fetch_run_items(conn, run_id)
+        finally:
+            conn.close()
+
+        print(format_output(items, observed_at=observed_at, query=REFRESH_QUERY, rejected_count=rejected))
+        return 0
 
     try:
         run_id, observed_at, _accepted, rejected = run_once(
