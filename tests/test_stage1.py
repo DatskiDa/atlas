@@ -94,6 +94,25 @@ class TestCompassValidation(unittest.TestCase):
 
 
 class TestAtlasStorageAndCli(unittest.TestCase):
+    def test_rejection_log_is_idempotent_and_does_not_store_private_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            batch = [make_raw_repo(), dict(make_raw_repo(repo_id=202), private=True)]
+            for _ in range(2):
+                cli.run_once(path, run_id="same-run", fetcher=lambda *_: batch)
+            conn = storage.connect(path)
+            try:
+                rows = conn.execute(
+                    "SELECT run_id, record_index, field_name, reason, rejected "
+                    "FROM validation_errors JOIN runs USING (run_id)"
+                ).fetchall()
+                self.assertEqual([tuple(row) for row in rows], [
+                    ("same-run", 1, "private", "repository must be public", 1)
+                ])
+                self.assertEqual(storage.list_known_repo_ids(conn), [101])
+            finally:
+                conn.close()
+
     def test_cli_explains_rejections_in_both_modes(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "atlas.db"

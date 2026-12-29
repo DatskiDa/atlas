@@ -63,7 +63,7 @@ def _save_batch(
             query=query,
             records=result.accepted,
             hidden_ids=result.hidden_ids,
-            rejected_count=len(result.rejected),
+            rejections=result.rejected,
         )
     finally:
         conn.close()
