@@ -4,6 +4,7 @@ Voyager передаёт элементы массива items в Compass. Со�
 
 | Поле GitHub | Поле Atlas | Правило |
 |---|---|---|
+| private | фильтр | только false, visibility при наличии должна быть public |
 | id | repo_id | положительное целое |
 | full_name | full_name | непустое имя владельца и проекта |
 | html_url | html_url | HTTPS, хост github.com, путь проекта |

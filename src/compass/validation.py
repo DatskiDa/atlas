@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
-from urllib.parse import urlparse
+import re
 
 
 @dataclass(frozen=True)
@@ -35,6 +35,7 @@ class ValidationResult:
 
     accepted: list[ValidatedRepository]
     rejected: list[RejectedRecord]
+    hidden_ids: set[int]
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -61,21 +62,6 @@ def _normalize_utc_timestamp(value: Any) -> tuple[str | None, str | None]:
     return utc_dt.strftime("%Y-%m-%dT%H:%M:%SZ"), None
 
 
-def _validate_github_url(value: Any) -> tuple[str | None, str | None]:
-    if not isinstance(value, str) or not value.strip():
-        return None, "must be a non-empty HTTPS URL"
-    url = value.strip()
-    parsed = urlparse(url)
-    if parsed.scheme != "https":
-        return None, "scheme must be https"
-    if parsed.netloc.lower() != "github.com":
-        return None, "host must be github.com"
-    path_parts = [part for part in parsed.path.split("/") if part]
-    if len(path_parts) < 2:
-        return None, "path must contain owner and repository"
-    return url, None
-
-
 def validate_record(raw: Any) -> tuple[ValidatedRepository | None, tuple[str, str] | None]:
     """Validate a single raw GitHub Search item.
 
@@ -88,17 +74,20 @@ def validate_record(raw: Any) -> tuple[ValidatedRepository | None, tuple[str, st
     if not _is_strict_int(repo_id) or repo_id <= 0:
         return None, ("id", "must be a positive integer")
 
+    if raw.get("private") is not False or raw.get("visibility", "public") != "public":
+        return None, ("private", "repository must be public")
+
     full_name = raw.get("full_name")
     if not isinstance(full_name, str) or not full_name.strip():
         return None, ("full_name", "must be a non-empty string")
     full_name = full_name.strip()
-    name_parts = [part for part in full_name.split("/") if part.strip()]
-    if len(name_parts) != 2:
+    if not re.fullmatch(r"[a-zA-Z0-9-]+/[a-zA-Z0-9._-]+", full_name) or full_name.split("/")[1] in {".", ".."}:
         return None, ("full_name", "must follow 'owner/repo' format")
 
-    html_url, url_error = _validate_github_url(raw.get("html_url"))
-    if url_error is not None or html_url is None:
-        return None, ("html_url", url_error or "invalid URL")
+    html_url = raw.get("html_url")
+    expected = f"https://github.com/{full_name}"
+    if not isinstance(html_url, str) or html_url.removesuffix("/").lower() != expected.lower():
+        return None, ("html_url", "expected the GitHub repository URL matching full_name")
 
     description = raw.get("description")
     if description is not None and not isinstance(description, str):
@@ -130,11 +119,14 @@ def validate_batch(items: list[Any]) -> ValidationResult:
     accepted: list[ValidatedRepository] = []
     rejected: list[RejectedRecord] = []
     seen_ids: set[int] = set()
+    hidden_ids: set[int] = set()
 
     for idx, item in enumerate(items):
         record, error = validate_record(item)
         if error is not None or record is None:
             field, reason = error if error is not None else ("record", "unknown error")
+            if field == "private":
+                hidden_ids.add(item["id"])
             rejected.append(RejectedRecord(index=idx, field=field, reason=reason))
             continue
 
@@ -151,4 +143,4 @@ def validate_batch(items: list[Any]) -> ValidationResult:
         seen_ids.add(record.repo_id)
         accepted.append(record)
 
-    return ValidationResult(accepted=accepted, rejected=rejected)
+    return ValidationResult(accepted=accepted, rejected=rejected, hidden_ids=hidden_ids)
