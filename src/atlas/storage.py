@@ -216,6 +216,7 @@ def fetch_feed_candidates(
                 ELSE NULL
             END AS stars_delta,
             t.pushed_at,
+            t.run_id,
             fs.first_seen_day
         FROM day_today AS t
         JOIN public_repositories AS pub ON pub.repo_id = t.repo_id
@@ -241,7 +242,7 @@ def fetch_recent_exposed_ids(
     rows = conn.execute(
         """
         SELECT DISTINCT repo_id
-        FROM feed_exposures
+        FROM feed_items
         WHERE feed_date < :feed_date
           AND feed_date >= date(:feed_date, :window)
         """,
@@ -250,21 +251,22 @@ def fetch_recent_exposed_ids(
     return {int(row["repo_id"]) for row in rows}
 
 
-def record_feed_exposures(
-    conn: sqlite3.Connection,
-    feed_date: str,
-    entries: Iterable[tuple[int, str]],
-) -> None:
-    """Persist (repo_id, section) pairs shown on feed_date to limit repeat appearances."""
-    with conn:
-        for repo_id, section in entries:
-            conn.execute(
-                """
-                INSERT OR IGNORE INTO feed_exposures (repo_id, feed_date, section)
-                VALUES (?, ?, ?)
-                """,
-                (repo_id, feed_date, section),
-            )
+def fetch_edition(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row] | None:
+    """None means unpublished. An edition may have no visible items."""
+    if not conn.execute("SELECT 1 FROM feed_editions WHERE feed_date = ?", (day,)).fetchone():
+        return None
+    return conn.execute(
+        """
+        SELECT i.repo_id, i.run_id, i.section, i.stars_delta, i.selection_reason,
+               s.observed_full_name AS full_name, s.observed_url AS html_url,
+               s.observed_description AS description, s.stars, s.pushed_at
+        FROM feed_items AS i
+        JOIN snapshots AS s USING (repo_id, run_id)
+        JOIN public_repositories USING (repo_id)
+        WHERE i.feed_date = ?
+        ORDER BY i.position
+        """, (day,),
+    ).fetchall()
 
 
 def fetch_run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, object]]:

@@ -30,16 +30,6 @@ CREATE TABLE IF NOT EXISTS snapshots (
 
 CREATE INDEX IF NOT EXISTS idx_runs_observed_at ON runs(observed_at);
 
-CREATE TABLE IF NOT EXISTS feed_exposures (
-    repo_id INTEGER NOT NULL,
-    feed_date TEXT NOT NULL,
-    section TEXT NOT NULL,
-    PRIMARY KEY (repo_id, feed_date, section),
-    FOREIGN KEY (repo_id) REFERENCES repositories(repo_id)
-);
-
-CREATE INDEX IF NOT EXISTS idx_feed_exposures_date ON feed_exposures(feed_date);
-
 CREATE TABLE IF NOT EXISTS security_reports (
     report_id TEXT PRIMARY KEY,
     repo_id INTEGER NOT NULL,
@@ -95,3 +85,21 @@ WHERE ranked.rn = 1;
 CREATE INDEX IF NOT EXISTS idx_runs_day
     ON runs(substr(observed_at, 1, 10), observed_at, run_id);
 CREATE INDEX IF NOT EXISTS idx_snapshots_run ON snapshots(run_id, repo_id);
+
+CREATE TABLE IF NOT EXISTS feed_editions (
+    feed_date TEXT PRIMARY KEY NOT NULL,
+    published_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS feed_items (
+    feed_date TEXT NOT NULL REFERENCES feed_editions(feed_date),
+    position INTEGER NOT NULL,
+    repo_id INTEGER NOT NULL,
+    run_id TEXT NOT NULL,
+    section TEXT NOT NULL CHECK (section IN ('new', 'growing')),
+    stars_delta INTEGER,
+    selection_reason TEXT NOT NULL,
+    PRIMARY KEY (feed_date, position),
+    UNIQUE (feed_date, repo_id),
+    FOREIGN KEY (repo_id, run_id) REFERENCES snapshots(repo_id, run_id)
+);
