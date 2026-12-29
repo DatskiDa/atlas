@@ -267,11 +267,17 @@ def fetch_feed_candidates(
             END AS stars_delta,
             t.pushed_at, t.commit_sha,
             t.run_id,
-            fs.first_seen_day
+            fs.first_seen_day,
+            m.language,
+            m.category,
+            m.license_spdx,
+            m.created_at,
+            m.topics
         FROM day_today AS t
         JOIN public_repositories AS pub ON pub.repo_id = t.repo_id
         JOIN repositories AS r ON r.repo_id = t.repo_id
         JOIN first_seen AS fs ON fs.repo_id = t.repo_id
+        LEFT JOIN repository_metadata AS m ON m.repo_id = r.repo_id
         LEFT JOIN day_prev AS p ON p.repo_id = t.repo_id
         WHERE t.observed_url IS NOT NULL AND t.observed_full_name IS NOT NULL
         ORDER BY r.repo_id ASC
@@ -309,10 +315,12 @@ def fetch_edition(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row] | Non
         """
         SELECT i.repo_id, i.run_id, i.section, i.stars_delta, i.selection_reason,
                s.observed_full_name AS full_name, s.observed_url AS html_url,
-               s.observed_description AS description, s.stars, s.pushed_at, s.commit_sha
+               s.observed_description AS description, s.stars, s.pushed_at, s.commit_sha,
+               m.language, m.category, m.license_spdx, m.created_at, m.topics
         FROM feed_items AS i
         JOIN snapshots AS s USING (repo_id, run_id)
         JOIN public_repositories USING (repo_id)
+        LEFT JOIN repository_metadata AS m USING (repo_id)
         WHERE i.feed_date = ?
         ORDER BY i.position
         """, (day,),

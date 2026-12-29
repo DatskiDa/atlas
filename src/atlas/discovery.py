@@ -9,13 +9,22 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from atlas import storage
-from compass.validation import RejectedRecord, validate_batch
+from compass.validation import RejectedRecord, ValidatedRepository, validate_batch
 from voyager.github import (
     VoyagerError,
     VoyagerHTTPError,
     VoyagerRateLimitError,
     search_repositories,
 )
+
+
+@dataclass(frozen=True)
+class FilteredRecord:
+    """Explanation for a valid repository filtered out as discovery noise."""
+
+    repo_id: int
+    full_name: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -55,6 +64,7 @@ class DiscoveryResult:
     newly_discovered: int
     updated_existing: int
     rejections: tuple[RejectedRecord, ...]
+    filtered_noise: tuple[FilteredRecord, ...] = ()
 
 
 DEFAULT_PROFILES: tuple[DiscoveryProfile, ...] = (
@@ -91,10 +101,78 @@ DEFAULT_PROFILES: tuple[DiscoveryProfile, ...] = (
         sort="stars",
         limit=10,
     ),
+    DiscoveryProfile(
+        name="automation",
+        category="automation",
+        title="Инструменты автоматизации",
+        base_terms=("topic:automation",),
+        min_stars=10,
+        max_stars=2000,
+        created_within_days=60,
+        sort="stars",
+        limit=10,
+    ),
+    DiscoveryProfile(
+        name="open-alternatives",
+        category="alternatives",
+        title="Открытые self-hosted альтернативы",
+        base_terms=("topic:self-hosted",),
+        min_stars=20,
+        max_stars=3000,
+        created_within_days=90,
+        sort="stars",
+        limit=10,
+    ),
 )
 
 PROFILE_MAP: dict[str, DiscoveryProfile] = {p.name: p for p in DEFAULT_PROFILES}
 PROFILE_NAMES: tuple[str, ...] = tuple(p.name for p in DEFAULT_PROFILES)
+CATEGORY_NAMES: tuple[str, ...] = tuple(dict.fromkeys(p.category for p in DEFAULT_PROFILES))
+
+_SPAM_DESCRIPTION_PHRASES: tuple[str, ...] = (
+    "adapted from a trending project",
+    "cloned from a trending",
+    "mirror of ",
+)
+_LIST_DESCRIPTION_PHRASES: tuple[str, ...] = (
+    "curated list",
+    "awesome list",
+    "collection of papers",
+    "papers.",
+)
+
+
+def classify_noise(record: ValidatedRepository) -> str | None:
+    """Return a human-readable noise reason if the repository looks like non-tool noise."""
+    repo_name = record.full_name.split("/", 1)[1].lower()
+    desc = (record.description or "").strip().lower()
+
+    for phrase in _SPAM_DESCRIPTION_PHRASES:
+        if phrase in desc:
+            return "шаблонное/клонированное описание"
+
+    if repo_name.startswith(("awesome-", "awesome_")):
+        return "список ссылок (awesome-репозиторий)"
+
+    if record.language is None and any(phrase in desc for phrase in _LIST_DESCRIPTION_PHRASES):
+        return "подборка материалов без кода"
+
+    return None
+
+
+def filter_noise(
+    records: Sequence[ValidatedRepository],
+) -> tuple[list[ValidatedRepository], list[FilteredRecord]]:
+    """Split validated repositories into kept tools and filtered noise records."""
+    kept: list[ValidatedRepository] = []
+    filtered: list[FilteredRecord] = []
+    for record in records:
+        reason = classify_noise(record)
+        if reason is not None:
+            filtered.append(FilteredRecord(record.repo_id, record.full_name, reason))
+        else:
+            kept.append(record)
+    return kept, filtered
 
 
 def build_query(profile: DiscoveryProfile, as_of: date) -> str:
@@ -169,6 +247,7 @@ def discover_repositories(
     run_id: str | None = None,
     observed_at: str | None = None,
     fetcher: Callable[[str, int, str | None], list[dict[str, Any]]] | None = None,
+    apply_noise_filter: bool = True,
 ) -> DiscoveryResult:
     """Run discovery across profiles, deduplicate across profiles, validate, and persist."""
     actual_profiles = list(profiles) if profiles is not None else list(DEFAULT_PROFILES)
@@ -227,6 +306,11 @@ def discover_repositories(
         )
 
     batch = validate_batch(raw_items)
+    if apply_noise_filter:
+        kept_records, filtered_noise = filter_noise(batch.accepted)
+    else:
+        kept_records, filtered_noise = list(batch.accepted), []
+
     query_label = "discover:" + ",".join(completed)
 
     conn = storage.connect(db_path)
@@ -238,7 +322,7 @@ def discover_repositories(
             run_id=actual_run_id,
             observed_at=actual_observed_at,
             query=query_label,
-            records=batch.accepted,
+            records=kept_records,
             rejections=batch.rejected,
             hidden_ids=batch.hidden_ids,
             discovery_meta=discovery_meta,
@@ -246,16 +330,17 @@ def discover_repositories(
     finally:
         conn.close()
 
-    newly_discovered = sum(1 for r in batch.accepted if r.repo_id not in known_before)
-    updated_existing = len(batch.accepted) - newly_discovered
+    newly_discovered = sum(1 for r in kept_records if r.repo_id not in known_before)
+    updated_existing = len(kept_records) - newly_discovered
 
     return DiscoveryResult(
         run_id=actual_run_id,
         observed_at=actual_observed_at,
         completed_profiles=tuple(completed),
         failed_profiles=tuple(failed),
-        accepted=len(batch.accepted),
+        accepted=len(kept_records),
         newly_discovered=newly_discovered,
         updated_existing=updated_existing,
         rejections=tuple(batch.rejected),
+        filtered_noise=tuple(filtered_noise),
     )

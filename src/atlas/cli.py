@@ -194,6 +194,19 @@ def format_output(
     return "\n".join(lines)
 
 
+def _format_feed_item_meta(item: feed.FeedItem, include_delta: bool = False) -> str:
+    parts = [f"stars: {item.stars}"]
+    if include_delta and item.stars_delta is not None:
+        parts.append(f"+{item.stars_delta}")
+    if item.language:
+        parts.append(f"lang: {sanitize_text(item.language)}")
+    if item.category:
+        parts.append(f"cat: {sanitize_text(item.category)}")
+    if item.license_spdx:
+        parts.append(f"lic: {sanitize_text(item.license_spdx)}")
+    return " | ".join(parts)
+
+
 def format_feed_output(daily_feed: feed.DailyFeed) -> str:
     """Format daily feed with separate new finds and growing project sections."""
     lines = [
@@ -206,7 +219,8 @@ def format_feed_output(daily_feed: feed.DailyFeed) -> str:
         lines.append("Нет новых находок за этот день.")
     else:
         for idx, item in enumerate(daily_feed.new_finds, start=1):
-            lines.append(f"{idx}. {sanitize_text(item.full_name)}  [stars: {item.stars}]")
+            meta = _format_feed_item_meta(item, include_delta=False)
+            lines.append(f"{idx}. {sanitize_text(item.full_name)}  [{meta}]")
             lines.append(f"   {sanitize_text(item.description)}")
             lines.append(f"   Почему в ленте: {sanitize_text(item.selection_reason)}")
             lines.append(f"   Проверка: {sanitize_text(item.security_status)} | {sanitize_text(item.html_url)}")
@@ -218,9 +232,8 @@ def format_feed_output(daily_feed: feed.DailyFeed) -> str:
         lines.append("Нет проектов с подтверждённым ростом за сутки.")
     else:
         for idx, item in enumerate(daily_feed.growing, start=1):
-            lines.append(
-                f"{idx}. {sanitize_text(item.full_name)}  [stars: {item.stars} | +{item.stars_delta}]"
-            )
+            meta = _format_feed_item_meta(item, include_delta=True)
+            lines.append(f"{idx}. {sanitize_text(item.full_name)}  [{meta}]")
             lines.append(f"   {sanitize_text(item.description)}")
             lines.append(f"   Почему в ленте: {sanitize_text(item.selection_reason)}")
             lines.append(f"   Проверка: {sanitize_text(item.security_status)} | {sanitize_text(item.html_url)}")
@@ -241,6 +254,7 @@ def format_discovery_output(
         (
             f"Сохранено: {result.accepted} "
             f"(новых: {result.newly_discovered}, обновлено: {result.updated_existing}) | "
+            f"Отфильтровано как шум: {len(result.filtered_noise)} | "
             f"Отклонено Compass: {len(result.rejections)}"
         ),
         "",
@@ -261,6 +275,12 @@ def format_discovery_output(
             )
             lines.append(f"   {description}")
             lines.append(f"   {url}")
+
+    if result.filtered_noise:
+        lines.append("")
+        lines.append("Отфильтровано как шум:")
+        for rec in result.filtered_noise:
+            lines.append(f"- {sanitize_text(rec.full_name)} [id: {rec.repo_id}]: {rec.reason}")
 
     if result.rejections:
         lines.append("")
@@ -366,6 +386,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=10,
         help="Максимум репозиториев на один профиль при --discover (от 1 до 10).",
     )
+    parser.add_argument(
+        "--no-noise-filter",
+        action="store_true",
+        help="Отключить фильтр шума (клоны, awesome-списки) при --discover.",
+    )
+    parser.add_argument(
+        "--category",
+        choices=discovery.CATEGORY_NAMES,
+        help="Отфильтровать просмотр --feed по категории (ai, python, automation, alternatives).",
+    )
     modes.add_argument(
         "--refresh-known",
         action="store_true",
@@ -405,6 +435,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--check-release и --file используются вместе")
     if args.profile and not args.discover:
         parser.error("--profile требует --discover")
+    if args.no_noise_filter and not args.discover:
+        parser.error("--no-noise-filter требует --discover")
+    if args.category and not args.feed:
+        parser.error("--category используется только с --feed")
     if args.check_release is not None:
         return check_project(args.db, args.check_release, args.file.name, args.file)
     if args.check_dependencies is not None:
@@ -413,7 +447,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.discover:
         try:
             selected_profiles = discovery.resolve_profiles(args.profile, per_profile=args.per_profile)
-            disc_result = discovery.discover_repositories(db_path=args.db, profiles=selected_profiles)
+            disc_result = discovery.discover_repositories(
+                db_path=args.db,
+                profiles=selected_profiles,
+                apply_noise_filter=not args.no_noise_filter,
+            )
         except (VoyagerError, ValueError) as exc:
             print(f"Ошибка Discovery Engine: {sanitize_text(str(exc))}", file=sys.stderr)
             print("Предыдущие данные в локальной базе не изменены.", file=sys.stderr)
@@ -457,8 +495,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         conn = storage.connect(args.db)
         try:
             storage.init_db(conn)
-            action = feed.publish_daily_feed if args.publish_feed else feed.read_daily_feed
-            daily_feed = action(conn, day, cooldown_days=args.cooldown_days)
+            if args.publish_feed:
+                daily_feed = feed.publish_daily_feed(conn, day, cooldown_days=args.cooldown_days)
+            else:
+                daily_feed = feed.read_daily_feed(
+                    conn, day, cooldown_days=args.cooldown_days, category=args.category
+                )
         finally:
             conn.close()
 

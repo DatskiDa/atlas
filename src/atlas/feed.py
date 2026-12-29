@@ -2,12 +2,26 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import dataclass
 
 from atlas import security, storage
 
 DEFAULT_SECURITY_STATUS = security.UNVERIFIED_LABEL
+
+
+def _parse_topics(raw: object) -> tuple[str, ...]:
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(t) for t in raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+        except json.JSONDecodeError:
+            return ()
+        if isinstance(loaded, list):
+            return tuple(str(t) for t in loaded if isinstance(t, str))
+    return ()
 
 
 @dataclass(frozen=True)
@@ -26,6 +40,11 @@ class FeedItem:
     section: str
     selection_reason: str
     security_status: str = DEFAULT_SECURITY_STATUS
+    language: str | None = None
+    category: str | None = None
+    license_spdx: str | None = None
+    created_at: str | None = None
+    topics: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -43,6 +62,7 @@ def build_daily_feed(
     new_limit: int = 5,
     growing_limit: int = 5,
     cooldown_days: int = 7,
+    category: str | None = None,
 ) -> DailyFeed:
     """Select separate lists of new finds and growing projects for target_date.
 
@@ -51,6 +71,8 @@ def build_daily_feed(
     - Growing: previously known repositories with positive 24h star delta.
     """
     candidates = storage.fetch_feed_candidates(conn, target_date)
+    if category is not None:
+        candidates = [c for c in candidates if c.get("category") == category]
     recently_shown = storage.fetch_recent_exposed_ids(
         conn,
         feed_date=target_date,
@@ -87,6 +109,11 @@ def build_daily_feed(
                 selection_reason=f"Новая находка: впервые обнаружен {target_date} ({stars} звёзд)",
                 commit_sha=c["commit_sha"] if isinstance(c["commit_sha"], str) else None,
                 security_status=statuses[repo_id][0],
+                language=c["language"] if isinstance(c.get("language"), str) else None,
+                category=c["category"] if isinstance(c.get("category"), str) else None,
+                license_spdx=c["license_spdx"] if isinstance(c.get("license_spdx"), str) else None,
+                created_at=c["created_at"] if isinstance(c.get("created_at"), str) else None,
+                topics=_parse_topics(c.get("topics")),
             )
         )
 
@@ -121,13 +148,18 @@ def build_daily_feed(
                 selection_reason=f"Рост за сутки: +{delta} звёзд (с {prev_stars} до {stars})",
                 commit_sha=c["commit_sha"] if isinstance(c["commit_sha"], str) else None,
                 security_status=statuses[repo_id][0],
+                language=c["language"] if isinstance(c.get("language"), str) else None,
+                category=c["category"] if isinstance(c.get("category"), str) else None,
+                license_spdx=c["license_spdx"] if isinstance(c.get("license_spdx"), str) else None,
+                created_at=c["created_at"] if isinstance(c.get("created_at"), str) else None,
+                topics=_parse_topics(c.get("topics")),
             )
         )
 
     return DailyFeed(target_date=target_date, new_finds=new_finds, growing=growing)
 
 
-def _published(conn: sqlite3.Connection, day: str) -> DailyFeed | None:
+def _published(conn: sqlite3.Connection, day: str, category: str | None = None) -> DailyFeed | None:
     rows = storage.fetch_edition(conn, day)
     if rows is None:
         return None
@@ -136,16 +168,25 @@ def _published(conn: sqlite3.Connection, day: str) -> DailyFeed | None:
     for row in rows:
         label, excluded = statuses[row["repo_id"]]
         if not excluded:
-            item = FeedItem(**dict(row), security_status=label)
+            data = dict(row)
+            if category is not None and data.get("category") != category:
+                continue
+            data["topics"] = _parse_topics(data.get("topics"))
+            item = FeedItem(**data, security_status=label)
             section = daily.new_finds if item.section == "new" else daily.growing
             section.append(item)
     return daily
 
 
-def read_daily_feed(conn: sqlite3.Connection, target_date: str, cooldown_days: int = 7) -> DailyFeed:
+def read_daily_feed(
+    conn: sqlite3.Connection,
+    target_date: str,
+    cooldown_days: int = 7,
+    category: str | None = None,
+) -> DailyFeed:
     """Return the saved edition when available, otherwise preview the selection."""
-    return _published(conn, target_date) or build_daily_feed(
-        conn, target_date, cooldown_days=cooldown_days
+    return _published(conn, target_date, category=category) or build_daily_feed(
+        conn, target_date, cooldown_days=cooldown_days, category=category
     )
 
 

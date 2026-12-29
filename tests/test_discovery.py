@@ -118,6 +118,7 @@ class TestDiscoveryExecution(unittest.TestCase):
 
             res1 = discovery.discover_repositories(
                 db_path=db_path,
+                profiles=discovery.resolve_profiles(["ai-fresh", "ai-rising", "python-tools"]),
                 as_of=date(2026, 12, 29),
                 run_id="disc-1",
                 observed_at="2026-12-29T10:00:00Z",
@@ -151,6 +152,7 @@ class TestDiscoveryExecution(unittest.TestCase):
             # Second run with same items reports updated_existing instead of newly_discovered
             res2 = discovery.discover_repositories(
                 db_path=db_path,
+                profiles=discovery.resolve_profiles(["ai-fresh", "ai-rising", "python-tools"]),
                 as_of=date(2026, 12, 29),
                 run_id="disc-2",
                 observed_at="2026-12-29T12:00:00Z",
@@ -158,6 +160,59 @@ class TestDiscoveryExecution(unittest.TestCase):
             )
             self.assertEqual(res2.newly_discovered, 0)
             self.assertEqual(res2.updated_existing, 4)
+
+    def test_noise_filter_removes_clones_and_awesome_lists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "atlas.db"
+
+            def noisy_fetcher(_q: str, _l: int, _s: str | None) -> list[dict[str, object]]:
+                good = make_raw_repo(401, "org/real-ai-tool", 120, language="Python")
+                clone = make_raw_repo(402, "spam/clone-tool", 500, language="Python")
+                clone["description"] = "espectre — adapted from a trending project"
+                awesome = make_raw_repo(403, "org/Awesome-AI-Papers", 900, language=None)
+                awesome["description"] = "Collect some World Models papers."
+                return [good, clone, awesome]
+
+            res = discovery.discover_repositories(
+                db_path=db_path,
+                profiles=discovery.resolve_profiles(["ai-fresh"]),
+                as_of=date(2026, 12, 29),
+                run_id="disc-noise",
+                observed_at="2026-12-29T10:00:00Z",
+                fetcher=noisy_fetcher,
+            )
+
+            self.assertEqual(res.accepted, 1)
+            self.assertEqual(len(res.filtered_noise), 2)
+            self.assertEqual({f.repo_id for f in res.filtered_noise}, {402, 403})
+
+    def test_feed_exposes_metadata_and_filters_by_category(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "atlas.db"
+
+            def multi_cat_fetcher(query: str, _l: int, _s: str | None) -> list[dict[str, object]]:
+                if "topic:automation" in query:
+                    return [make_raw_repo(501, "org/auto-flow", 150, language="Go")]
+                return [make_raw_repo(502, "org/ai-helper", 200, language="Python")]
+
+            discovery.discover_repositories(
+                db_path=db_path,
+                profiles=discovery.resolve_profiles(["ai-fresh", "automation"]),
+                as_of=date(2026, 12, 29),
+                run_id="disc-cat",
+                observed_at="2026-12-29T10:00:00Z",
+                fetcher=multi_cat_fetcher,
+            )
+
+            stdout_buf = io.StringIO()
+            with redirect_stdout(stdout_buf):
+                code = cli.main(["--db", str(db_path), "--feed", "2026-12-29", "--category", "automation"])
+
+            self.assertEqual(code, 0)
+            out = stdout_buf.getvalue()
+            self.assertIn("org/auto-flow", out)
+            self.assertIn("lang: Go | cat: automation | lic: MIT", out)
+            self.assertNotIn("org/ai-helper", out)
 
     def test_rate_limit_stops_remaining_profiles_and_saves_completed(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -173,6 +228,7 @@ class TestDiscoveryExecution(unittest.TestCase):
 
             res = discovery.discover_repositories(
                 db_path=db_path,
+                profiles=discovery.resolve_profiles(["ai-fresh", "ai-rising", "python-tools"]),
                 as_of=date(2026, 12, 29),
                 run_id="disc-partial",
                 observed_at="2026-12-29T10:00:00Z",

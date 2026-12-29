@@ -28,7 +28,7 @@ python -m unittest discover -s tests -v
 # Собрать до 10 публичных ИИ-репозиториев в data/atlas.db
 $env:PYTHONPATH = "src"; python -m atlas --limit 10
 
-# Запустить Discovery Engine по профилям (ai-fresh, ai-rising, python-tools)
+# Запустить Discovery Engine по профилям (ai-fresh, ai-rising, python-tools, automation, open-alternatives)
 $env:PYTHONPATH = "src"; python -m atlas --discover
 $env:PYTHONPATH = "src"; python -m atlas --discover --profile ai-fresh --per-profile 5
 
@@ -38,8 +38,9 @@ $env:PYTHONPATH = "src"; python -m atlas --refresh-known
 # Показать суточную дельту звёзд, пропуски и переименования за день UTC
 $env:PYTHONPATH = "src"; python -m atlas --history 2026-12-29
 
-# Просмотреть ленту без регистрации показа
+# Просмотреть ленту без регистрации показа (можно фильтровать по категории)
 $env:PYTHONPATH = "src"; python -m atlas --feed 2026-12-29
+$env:PYTHONPATH = "src"; python -m atlas --feed 2026-12-29 --category alternatives
 
 # Зафиксировать показ локально для ограничения повторов (без отправки в сеть)
 python -m atlas --publish-feed 2026-12-29
@@ -55,7 +56,7 @@ python -m atlas --publish-feed 2026-12-29
 | [src/compass](src/compass/) | Проверка входных записей по контракту, нормализация UTC, дедупликация |
 | [src/atlas](src/atlas/) | Хранение в SQLite, суточная история в SQL, отбор ленты, статическая проверка зависимостей и CLI |
 | [contracts](contracts/) | Правила входных полей и типов |
-| [tests](tests/) | 69 автономных тестов на синтетических данных |
+| [tests](tests/) | 71 автономный тест на синтетических данных |
 
 Подробный путь одной записи и схема таблиц описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
 
