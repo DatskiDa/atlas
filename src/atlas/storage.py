@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
+from atlas.security import SecurityReport, insert_report
 from compass.validation import RejectedRecord, ValidatedRepository
 from voyager.github import FetchFailure
 
@@ -32,7 +33,7 @@ def init_db(conn: sqlite3.Connection) -> None:
             row["name"]
             for row in conn.execute("PRAGMA table_info(snapshots)").fetchall()
         }
-        for column in ("observed_full_name", "observed_url", "observed_description"):
+        for column in ("observed_full_name", "observed_url", "observed_description", "commit_sha"):
             if column not in columns:
                 conn.execute(f"ALTER TABLE snapshots ADD COLUMN {column} TEXT")
         if "observed_url" not in columns:
@@ -52,6 +53,7 @@ def save_run(
     rejections: list[RejectedRecord],
     hidden_ids: Iterable[int] = (),
     failures: Iterable[FetchFailure] = (),
+    report: SecurityReport | None = None,
 ) -> bool:
     """Persist a run, repositories, and snapshots in a single transaction.
 
@@ -101,11 +103,11 @@ def save_run(
             conn.execute(
                 """
                 INSERT INTO snapshots (repo_id, run_id, stars, pushed_at, observed_full_name,
-                                       observed_url, observed_description)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                                       observed_url, observed_description, commit_sha)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (repo.repo_id, run_id, repo.stars, repo.pushed_at, repo.full_name,
-                 repo.html_url, repo.description),
+                 repo.html_url, repo.description, repo.commit_sha),
             )
 
         conn.executemany(
@@ -116,6 +118,11 @@ def save_run(
             "DELETE FROM public_repositories WHERE repo_id = ?",
             [(repo_id,) for repo_id in hidden_ids],
         )
+        if report is not None:
+            if not any((r.repo_id, r.commit_sha) == (report.repo_id, report.version_ref)
+                       for r in records_list):
+                raise ValueError("Security report does not match the snapshot")
+            insert_report(conn, report)
     return True
 
 
@@ -215,7 +222,7 @@ def fetch_feed_candidates(
                 WHEN p.stars IS NOT NULL THEN t.stars - p.stars
                 ELSE NULL
             END AS stars_delta,
-            t.pushed_at,
+            t.pushed_at, t.commit_sha,
             t.run_id,
             fs.first_seen_day
         FROM day_today AS t
@@ -259,7 +266,7 @@ def fetch_edition(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row] | Non
         """
         SELECT i.repo_id, i.run_id, i.section, i.stars_delta, i.selection_reason,
                s.observed_full_name AS full_name, s.observed_url AS html_url,
-               s.observed_description AS description, s.stars, s.pushed_at
+               s.observed_description AS description, s.stars, s.pushed_at, s.commit_sha
         FROM feed_items AS i
         JOIN snapshots AS s USING (repo_id, run_id)
         JOIN public_repositories USING (repo_id)
@@ -279,7 +286,7 @@ def fetch_run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, obj
             s.observed_url AS html_url,
             s.observed_description AS description,
             s.stars,
-            s.pushed_at,
+            s.pushed_at, s.commit_sha,
             u.observed_at
         FROM snapshots AS s
         JOIN repositories AS r ON r.repo_id = s.repo_id

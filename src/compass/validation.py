@@ -18,6 +18,7 @@ class ValidatedRepository:
     description: str | None
     stars: int
     pushed_at: str | None
+    commit_sha: str | None = None
 
 
 @dataclass(frozen=True)
@@ -97,6 +98,10 @@ def validate_record(raw: Any) -> tuple[ValidatedRepository | None, tuple[str, st
     if not _is_strict_int(stars) or stars < 0:
         return None, ("stargazers_count", "must be an integer >= 0")
 
+    sha = raw.get("commit_sha")
+    if sha is not None and (not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha)):
+        return None, ("commit_sha", "expected a full lowercase Git commit SHA")
+
     pushed_at, pushed_error = _normalize_utc_timestamp(raw.get("pushed_at"))
     if pushed_error is not None:
         return None, ("pushed_at", pushed_error)
@@ -109,6 +114,7 @@ def validate_record(raw: Any) -> tuple[ValidatedRepository | None, tuple[str, st
             description=description,
             stars=stars,
             pushed_at=pushed_at,
+            commit_sha=sha,
         ),
         None,
     )
