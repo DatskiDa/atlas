@@ -43,12 +43,17 @@ def _request(url: str, payload: dict | None = None) -> dict:
     return result
 
 
-def public_head(repo_id: int, expected_name: str) -> dict:
+def public_repo(repo_id: int, expected_name: str) -> dict:
     repo = _request(f"{GITHUB}/repositories/{repo_id}")
     if (repo.get("id") != repo_id or repo.get("private") is not False
             or repo.get("visibility") != "public" or repo.get("full_name") != expected_name
             or not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", expected_name)):
         raise CheckError("Сначала обновите сведения о публичном проекте.")
+    return repo
+
+
+def public_head(repo_id: int, expected_name: str) -> dict:
+    repo = public_repo(repo_id, expected_name)
     head = _request(f"{GITHUB}/repos/{expected_name}/commits/HEAD")
     sha = head.get("sha")
     if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
@@ -78,7 +83,7 @@ def run_worker(task: str, data: bytes) -> list:
     if len(data) > limit:
         raise CheckError("Файл превышает лимит.")
     # No project search path, user site packages, credentials or inherited stdin.
-    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ}
+    env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "SystemDrive") if k in os.environ}
     try:
         proc = subprocess.run(
             [sys.executable, "-I", "-S", "-B", str(Path(__file__).with_name("check_worker.py")), task],

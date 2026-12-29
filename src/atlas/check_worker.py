@@ -118,9 +118,47 @@ def pinned_packages(filename: str, content: str) -> tuple[list[tuple[str, str]],
 
 
 
+def scan_buffer(data: bytes) -> tuple[str, str]:
+    """Send bytes to the registered Windows antimalware provider without writing a file."""
+    if sys.platform != "win32":
+        raise CheckError("Для проверки файлов требуется Windows с AMSI.")
+    if not data or len(data) > MAX_ASSET_BYTES:
+        raise CheckError("Недопустимый размер файла.")
+    from ctypes import POINTER, byref, c_long, c_uint32, c_void_p, c_wchar_p
+
+    amsi = ctypes.WinDLL("amsi.dll", winmode=0x800)  # LOAD_LIBRARY_SEARCH_SYSTEM32
+    amsi.AmsiInitialize.argtypes = [c_wchar_p, POINTER(c_void_p)]
+    amsi.AmsiInitialize.restype = c_long
+    amsi.AmsiUninitialize.argtypes = [c_void_p]
+    amsi.AmsiUninitialize.restype = None
+    amsi.AmsiScanBuffer.argtypes = [
+        c_void_p, c_void_p, c_uint32, c_wchar_p, c_void_p, POINTER(c_uint32)
+    ]
+    amsi.AmsiScanBuffer.restype = c_long
+    context = c_void_p()
+    if amsi.AmsiInitialize("Atlas/1.0", byref(context)) != 0 or not context.value:
+        raise CheckError("AMSI недоступен.")
+    try:
+        result = c_uint32()
+        hr = amsi.AmsiScanBuffer(context, data, len(data), "Atlas release asset",
+                                 None, byref(result))
+        if hr != 0:
+            raise CheckError("AMSI не завершил проверку.")
+        if result.value >= 32768 or 16384 <= result.value <= 20479:
+            return "critical", "AMSI обнаружил угрозу или заблокировал файл."
+        if result.value > 1:
+            return "warning", "AMSI вернул неопределённый уровень риска."
+        return "no_findings", "AMSI не обнаружил угроз. Это не гарантирует безопасность."
+    finally:
+        amsi.AmsiUninitialize(context)
+
+
 def main() -> None:
     limit_memory()
     task = sys.argv[1]
+    if task == "asset":
+        print(json.dumps(scan_buffer(sys.stdin.buffer.read(MAX_ASSET_BYTES + 1))))
+        return
     data = sys.stdin.buffer.read(MAX_MANIFEST_BYTES + 1)
     if len(data) > MAX_MANIFEST_BYTES:
         raise CheckError("Файл превышает лимит.")
