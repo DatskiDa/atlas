@@ -40,6 +40,7 @@ class FeedItem:
     section: str
     selection_reason: str
     security_status: str = DEFAULT_SECURITY_STATUS
+    security_level: str = "unverified"
     language: str | None = None
     category: str | None = None
     license_spdx: str | None = None
@@ -81,11 +82,11 @@ def build_daily_feed(
     )
 
     candidates = [c for c in candidates if c["repo_id"] not in recently_shown]
-    statuses = security.version_statuses(conn, [
+    statuses = security.assessments(conn, [
         (int(c["repo_id"]), c["commit_sha"] if isinstance(c["commit_sha"], str) else None)
         for c in candidates
     ])
-    eligible = [c for c in candidates if not statuses[int(c["repo_id"])][1]]
+    eligible = [c for c in candidates if not statuses[int(c["repo_id"])].excluded]
 
     new_candidates = [c for c in eligible if c["first_seen_day"] == target_date]
     new_candidates.sort(key=lambda c: (-int(c["stars_today"]), int(c["repo_id"])))
@@ -109,7 +110,8 @@ def build_daily_feed(
                 section="new",
                 selection_reason=f"Новая находка: впервые обнаружен {target_date} ({stars} звёзд)",
                 commit_sha=c["commit_sha"] if isinstance(c["commit_sha"], str) else None,
-                security_status=statuses[repo_id][0],
+                security_status=statuses[repo_id].label,
+                security_level=statuses[repo_id].level,
                 language=c["language"] if isinstance(c.get("language"), str) else None,
                 category=c["category"] if isinstance(c.get("category"), str) else None,
                 license_spdx=c["license_spdx"] if isinstance(c.get("license_spdx"), str) else None,
@@ -149,7 +151,8 @@ def build_daily_feed(
                 section="growing",
                 selection_reason=f"Рост за сутки: +{delta} звёзд (с {prev_stars} до {stars})",
                 commit_sha=c["commit_sha"] if isinstance(c["commit_sha"], str) else None,
-                security_status=statuses[repo_id][0],
+                security_status=statuses[repo_id].label,
+                security_level=statuses[repo_id].level,
                 language=c["language"] if isinstance(c.get("language"), str) else None,
                 category=c["category"] if isinstance(c.get("category"), str) else None,
                 license_spdx=c["license_spdx"] if isinstance(c.get("license_spdx"), str) else None,
@@ -166,16 +169,16 @@ def _published(conn: sqlite3.Connection, day: str, category: str | None = None) 
     rows = storage.fetch_edition(conn, day)
     if rows is None:
         return None
-    statuses = security.version_statuses(conn, [(r["repo_id"], r["commit_sha"]) for r in rows])
+    statuses = security.assessments(conn, [(r["repo_id"], r["commit_sha"]) for r in rows])
     daily = DailyFeed(day, [], [])
     for row in rows:
-        label, excluded = statuses[row["repo_id"]]
-        if not excluded:
+        assessment = statuses[row["repo_id"]]
+        if not assessment.excluded:
             data = dict(row)
             if category is not None and data.get("category") != category:
                 continue
             data["topics"] = _parse_topics(data.get("topics"))
-            item = FeedItem(**data, security_status=label)
+            item = FeedItem(**data, security_status=assessment.label, security_level=assessment.level)
             section = daily.new_finds if item.section == "new" else daily.growing
             section.append(item)
     return daily

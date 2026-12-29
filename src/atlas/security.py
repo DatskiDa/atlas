@@ -104,9 +104,26 @@ def get_version_security_status(
     return version_statuses(conn, [(repo_id, version_ref)])[repo_id]
 
 
+@dataclass(frozen=True)
+class Assessment:
+    label: str
+    level: str
+
+    @property
+    def excluded(self) -> bool:
+        return self.level == "critical"
+
+
 def version_statuses(
     conn: sqlite3.Connection, versions: list[tuple[int, str | None]]
 ) -> dict[int, tuple[str, bool]]:
+    return {key: (value.label, value.excluded)
+            for key, value in assessments(conn, versions).items()}
+
+
+def assessments(
+    conn: sqlite3.Connection, versions: list[tuple[int, str | None]]
+) -> dict[int, Assessment]:
     """Fetch one selected version per repository in batches of up to 800 parameters."""
     reports: dict[int, list[sqlite3.Row]] = {key: [] for key, _ in versions}
     pairs = [(key, ref) for key, ref in versions if ref and re.fullmatch(r"[0-9a-f]{40}", ref)]
@@ -127,9 +144,9 @@ def version_statuses(
     return {key: _summarize(rows) for key, rows in reports.items()}
 
 
-def _summarize(rows: list[sqlite3.Row]) -> tuple[str, bool]:
+def _summarize(rows: list[sqlite3.Row]) -> Assessment:
     if not rows:
-        return UNVERIFIED_LABEL, False
+        return Assessment(UNVERIFIED_LABEL, "unverified")
 
     latest = {}
     completed = {}
@@ -142,7 +159,7 @@ def _summarize(rows: list[sqlite3.Row]) -> tuple[str, bool]:
     # An interrupted recheck cannot clear a previous critical finding.
     for row in completed.values():
         if row["status"] == "critical":
-            return f"Исключён ({row['scope']}, {row['checked_at']}): {row['summary']}", True
+            return Assessment(f"Исключён ({row['scope']}, {row['checked_at']}): {row['summary']}", "critical")
 
     labels = {"error": "Ошибка проверки", "warning": "Предупреждение",
               "no_findings": "Проверено"}
@@ -150,4 +167,6 @@ def _summarize(rows: list[sqlite3.Row]) -> tuple[str, bool]:
         f"{labels[row['status']]} ({row['scope']}, {row['checked_at']}): {row['summary']}"
         for row in latest.values()
     ]
-    return " | ".join(parts), False
+    levels = {row["status"] for row in latest.values()}
+    level = next(value for value in ("error", "warning", "no_findings") if value in levels)
+    return Assessment(" | ".join(parts), level)

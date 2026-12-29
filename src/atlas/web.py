@@ -185,18 +185,13 @@ def _human_utc_datetime(iso_ts: object) -> str:
         return iso_ts
 
 
-def _short_security_label(raw_status: str | None) -> tuple[str, str]:
-    text = (raw_status or security.UNVERIFIED_LABEL).strip()
-    lower = text.lower()
-    if "не проверено" in lower:
-        return "Не проверено", "sec-tag"
-    if "обнаружений нет" in lower or ("проверено" in lower and "предупрежд" not in lower):
-        return "OSV: чисто", "sec-tag is-ok"
-    if "предупрежд" in lower:
-        return "Предупреждение", "sec-tag is-warn"
-    if "ошибка" in lower:
-        return "Ошибка проверки", "sec-tag is-warn"
-    return text[:28], "sec-tag"
+def _short_security_label(level: str) -> tuple[str, str]:
+    return {
+        "error": ("Ошибка проверки", "sec-tag is-warn"),
+        "warning": ("Предупреждение", "sec-tag is-warn"),
+        "critical": ("Критическая находка", "sec-tag is-warn"),
+        "no_findings": ("Без находок", "sec-tag is-ok"),
+    }.get(level, ("Не проверено", "sec-tag"))
 
 
 _CSS = """
@@ -1547,7 +1542,7 @@ def _render_row_html(item: dict[str, Any], *, section_kind: str = "catalog", tar
         else ""
     )
 
-    sec_short, sec_cls = _short_security_label(str(item.get("security_status") or ""))
+    sec_short, sec_cls = _short_security_label(str(item.get("security_level") or ""))
     url = _esc(item.get("html_url"))
     created_raw = str(item.get("created_at") or item.get("first_seen_day") or "")
     search_blob = _esc(
@@ -1658,17 +1653,18 @@ def create_app(
         conn = _open_conn()
         try:
             rows = storage.fetch_catalog(conn, query=q, category=category, language=language)
-            statuses = security.version_statuses(
+            statuses = security.assessments(
                 conn,
                 [(int(r["repo_id"]), r["commit_sha"] if isinstance(r["commit_sha"], str) else None) for r in rows],
             )
             projects = []
             for row in rows:
-                label, excluded = statuses[int(row["repo_id"])]
-                if excluded:
+                assessment = statuses[int(row["repo_id"])]
+                if assessment.excluded:
                     continue
                 item = dict(row)
-                item["security_status"] = label
+                item["security_status"] = assessment.label
+                item["security_level"] = assessment.level
                 item["topics"] = list(feed._parse_topics(item.get("topics")))
                 projects.append(item)
             return {"total": len(projects), "projects": projects}
@@ -1683,10 +1679,11 @@ def create_app(
             if detail is None:
                 raise HTTPException(status_code=404, detail="Repository not found")
             sha = detail["commit_sha"] if isinstance(detail.get("commit_sha"), str) else None
-            label, excluded = security.version_statuses(conn, [(repo_id, sha)])[repo_id]
-            detail["security_status"] = label
+            assessment = security.assessments(conn, [(repo_id, sha)])[repo_id]
+            detail["security_status"] = assessment.label
+            detail["security_level"] = assessment.level
             detail["clean_description"] = clean_display_description(detail.get("description"), max_len=None)
-            detail["excluded_from_feed"] = excluded
+            detail["excluded_from_feed"] = assessment.excluded
             detail["topics"] = list(feed._parse_topics(detail.get("topics")))
             return detail
         finally:
@@ -1734,7 +1731,7 @@ def create_app(
                 else feed.DailyFeed(target_date="нет данных", new_finds=[], growing=[])
             )
             catalog_rows = storage.fetch_catalog(conn, query=q, category=category)
-            cat_statuses = security.version_statuses(
+            cat_statuses = security.assessments(
                 conn,
                 [(int(r["repo_id"]), r["commit_sha"] if isinstance(r["commit_sha"], str) else None) for r in catalog_rows],
             )
@@ -1742,11 +1739,12 @@ def create_app(
             lang_counts: dict[str, int] = {}
             cat_counts: dict[str, int] = {}
             for r in catalog_rows:
-                label, excluded = cat_statuses[int(r["repo_id"])]
-                if excluded:
+                assessment = cat_statuses[int(r["repo_id"])]
+                if assessment.excluded:
                     continue
                 item = dict(r)
-                item["security_status"] = label
+                item["security_status"] = assessment.label
+                item["security_level"] = assessment.level
                 if item.get("language"):
                     lg = str(item["language"])
                     lang_counts[lg] = lang_counts.get(lg, 0) + 1
