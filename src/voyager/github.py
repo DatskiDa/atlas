@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 DEFAULT_QUERY = "topic:artificial-intelligence is:public archived:false fork:false"
@@ -180,9 +181,26 @@ def fetch_repository_by_id(repo_id: int, timeout: float = 15.0) -> dict[str, Any
     return payload
 
 
+@dataclass(frozen=True)
+class FetchFailure:
+    repo_id: int
+    reason: str
+    status: int | None = None
+
+
 def fetch_repositories_by_ids(
     repo_ids: Iterable[int],
     timeout: float = 15.0,
+    *,
+    on_failure: Callable[[FetchFailure], None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch fresh metadata for a sequence of known repository IDs."""
-    return [fetch_repository_by_id(repo_id, timeout=timeout) for repo_id in repo_ids]
+    """Report unavailable repositories individually when a caller handles failures."""
+    items = []
+    for repo_id in repo_ids:
+        try:
+            items.append(fetch_repository_by_id(repo_id, timeout=timeout))
+        except VoyagerHTTPError as exc:
+            if on_failure is None or exc.status not in (403, 404, 410):
+                raise
+            on_failure(FetchFailure(repo_id, str(exc), exc.status))
+    return items
