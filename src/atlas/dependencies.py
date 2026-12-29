@@ -17,7 +17,7 @@ from atlas.check_worker import MAX_ASSET_BYTES, MAX_MANIFEST_BYTES, CheckError
 
 OSV_URL = "https://api.osv.dev/v1/querybatch"
 GITHUB = "https://api.github.com"
-MANIFESTS = ("requirements.txt", "package.json")
+MANIFESTS = ("requirements.txt", "package.json", "package-lock.json", "pylock.toml")
 MAX_PACKAGES = 100
 
 
@@ -103,9 +103,21 @@ def pinned_packages(filename: str, content: str) -> tuple[list[tuple[str, str]],
 
 def check_osv(filename: str, content: str) -> tuple[str, str]:
     pairs, skipped = pinned_packages(filename, content)
-    if not 1 <= len(pairs) <= MAX_PACKAGES:
-        raise CheckError("Для проверки требуется от 1 до 100 точных версий.")
-    ecosystem = "PyPI" if filename == "requirements.txt" else "npm"
+    if not pairs:
+        raise CheckError("Нет зависимостей с точными версиями.")
+    ecosystem = "PyPI" if filename in ("requirements.txt", "pylock.toml") else "npm"
+    findings = []
+    for start in range(0, len(pairs), MAX_PACKAGES):
+        findings.extend(_check_batch(ecosystem, pairs[start:start + MAX_PACKAGES]))
+    scope = f"OSV · пар пакет/версия проверено {len(pairs)}, пропущено {skipped}."
+    if findings:
+        return "warning", f"{scope} Совпадений {len(findings)}. " + ", ".join(findings[:5])
+    if skipped:
+        return "warning", scope + " Проверка неполная."
+    return "no_findings", scope + " Совпадений нет. Безопасность не гарантируется."
+
+
+def _check_batch(ecosystem: str, pairs: list[tuple[str, str]]) -> list[str]:
     queries = [{"package": {"ecosystem": ecosystem, "name": name}, "version": version}
                for name, version in pairs]
     results = _request(OSV_URL, {"queries": queries}).get("results")
@@ -122,9 +134,4 @@ def check_osv(filename: str, content: str) -> tuple[str, str]:
             if not isinstance(entry, dict) or not isinstance(entry.get("id"), str) or not entry["id"]:
                 raise CheckError("Предупреждение OSV без идентификатора.")
             findings.append(f"{name} {version}: {entry['id']}")
-    scope = f"OSV · прямых зависимостей проверено {len(pairs)}, пропущено {skipped}."
-    if findings:
-        return "warning", f"{scope} Совпадений {len(findings)}. " + ", ".join(findings[:5])
-    if skipped:
-        return "warning", scope + " Проверка неполная."
-    return "no_findings", scope + " Совпадений нет. Безопасность не гарантируется."
+    return findings
