@@ -35,6 +35,21 @@ def make_raw_repo(
 
 
 class TestStage4FeedSelection(unittest.TestCase):
+    def test_preview_does_not_change_tomorrows_feed(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            for day in (1, 2):
+                cli.run_once(path, observed_at=f"2026-01-0{day}T12:00:00Z",
+                             fetcher=lambda *_: [make_raw_repo(1, "org/tool", stars=day)])
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["--db", str(path), "--feed", "2026-01-01"]), 0)
+            conn = storage.connect(path)
+            try:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM feed_exposures").fetchone()[0], 0)
+                self.assertEqual([i.repo_id for i in feed.build_daily_feed(conn, "2026-01-02").growing], [1])
+            finally:
+                conn.close()
+
     def test_separates_new_small_and_old_popular_projects(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "atlas.db"
@@ -67,7 +82,7 @@ class TestStage4FeedSelection(unittest.TestCase):
 
             conn = storage.connect(db_path)
             try:
-                daily = feed.build_daily_feed(conn, "2026-12-29", record_exposure=True)
+                daily = feed.build_daily_feed(conn, "2026-12-29")
             finally:
                 conn.close()
 
@@ -102,11 +117,11 @@ class TestStage4FeedSelection(unittest.TestCase):
 
             conn = storage.connect(db_path)
             try:
-                day2_feed = feed.build_daily_feed(
-                    conn, "2026-12-29", cooldown_days=7, record_exposure=True
+                day2_feed = feed.publish_daily_feed(
+                    conn, "2026-12-29", cooldown_days=7
                 )
                 day3_feed = feed.build_daily_feed(
-                    conn, "2026-12-30", cooldown_days=7, record_exposure=True
+                    conn, "2026-12-30", cooldown_days=7
                 )
             finally:
                 conn.close()
