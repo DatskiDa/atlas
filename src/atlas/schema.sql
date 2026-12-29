@@ -27,3 +27,13 @@ CREATE TABLE IF NOT EXISTS snapshots (
 );
 
 CREATE INDEX IF NOT EXISTS idx_runs_observed_at ON runs(observed_at);
+
+CREATE TABLE IF NOT EXISTS feed_exposures (
+    repo_id INTEGER NOT NULL,
+    feed_date TEXT NOT NULL,
+    section TEXT NOT NULL,
+    PRIMARY KEY (repo_id, feed_date, section),
+    FOREIGN KEY (repo_id) REFERENCES repositories(repo_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_feed_exposures_date ON feed_exposures(feed_date);

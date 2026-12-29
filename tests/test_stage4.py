@@ -1,0 +1,149 @@
+"""Autonomous Stage 4 tests: daily feed selection, explanations, and repeat cooldown."""
+
+from __future__ import annotations
+
+import io
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+SRC_DIR = Path(__file__).resolve().parents[1] / "src"
+if str(SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(SRC_DIR))
+
+from atlas import cli, feed, storage
+
+
+def make_raw_repo(
+    repo_id: int,
+    full_name: str,
+    stars: int,
+    description: str = "Synthetic AI utility",
+    pushed_at: str = "2026-12-29T08:00:00Z",
+) -> dict[str, object]:
+    return {
+        "id": repo_id,
+        "full_name": full_name,
+        "html_url": f"https://github.com/{full_name}",
+        "description": description,
+        "stargazers_count": stars,
+        "pushed_at": pushed_at,
+    }
+
+
+class TestStage4FeedSelection(unittest.TestCase):
+    def test_separates_new_small_and_old_popular_projects(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "atlas.db"
+
+            # Day 1: old popular project (50_000 stars) + medium project (100 stars)
+            cli.run_once(
+                db_path=db_path,
+                run_id="day1",
+                observed_at="2026-12-28T12:00:00Z",
+                fetcher=lambda _q, _l: [
+                    make_raw_repo(1, "giant/old-popular", stars=50000),
+                    make_raw_repo(2, "team/fast-grower", stars=100),
+                ],
+            )
+
+            # Day 2:
+            # - old popular has 0 growth (still 50_000) -> should NOT be selected
+            # - medium project grew +40 (100 -> 140) -> goes to growing
+            # - new small project (12 stars) first seen today -> goes to new_finds
+            cli.run_once(
+                db_path=db_path,
+                run_id="day2",
+                observed_at="2026-12-29T12:00:00Z",
+                fetcher=lambda _q, _l: [
+                    make_raw_repo(1, "giant/old-popular", stars=50000),
+                    make_raw_repo(2, "team/fast-grower", stars=140),
+                    make_raw_repo(3, "indie/new-small-tool", stars=12),
+                ],
+            )
+
+            conn = storage.connect(db_path)
+            try:
+                daily = feed.build_daily_feed(conn, "2026-12-29", record_exposure=True)
+            finally:
+                conn.close()
+
+            self.assertEqual([i.repo_id for i in daily.new_finds], [3])
+            self.assertEqual([i.repo_id for i in daily.growing], [2])
+            self.assertIn("Новая находка", daily.new_finds[0].selection_reason)
+            self.assertIn("+40", daily.growing[0].selection_reason)
+            self.assertEqual(daily.new_finds[0].security_status, "Не проверено")
+
+    def test_cooldown_prevents_immediate_repeat_in_feed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "atlas.db"
+
+            cli.run_once(
+                db_path=db_path,
+                run_id="day1",
+                observed_at="2026-12-28T12:00:00Z",
+                fetcher=lambda _q, _l: [make_raw_repo(10, "org/steady-grower", stars=100)],
+            )
+            cli.run_once(
+                db_path=db_path,
+                run_id="day2",
+                observed_at="2026-12-29T12:00:00Z",
+                fetcher=lambda _q, _l: [make_raw_repo(10, "org/steady-grower", stars=120)],
+            )
+            cli.run_once(
+                db_path=db_path,
+                run_id="day3",
+                observed_at="2026-12-30T12:00:00Z",
+                fetcher=lambda _q, _l: [make_raw_repo(10, "org/steady-grower", stars=150)],
+            )
+
+            conn = storage.connect(db_path)
+            try:
+                day2_feed = feed.build_daily_feed(
+                    conn, "2026-12-29", cooldown_days=7, record_exposure=True
+                )
+                day3_feed = feed.build_daily_feed(
+                    conn, "2026-12-30", cooldown_days=7, record_exposure=True
+                )
+            finally:
+                conn.close()
+
+            self.assertEqual([i.repo_id for i in day2_feed.growing], [10])
+            self.assertEqual(day3_feed.growing, [])
+
+    def test_cli_feed_prints_sections_reasons_and_security_status(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "atlas.db"
+
+            cli.run_once(
+                db_path=db_path,
+                run_id="day1",
+                observed_at="2026-12-28T12:00:00Z",
+                fetcher=lambda _q, _l: [make_raw_repo(2, "team/grower", stars=50)],
+            )
+            cli.run_once(
+                db_path=db_path,
+                run_id="day2",
+                observed_at="2026-12-29T12:00:00Z",
+                fetcher=lambda _q, _l: [
+                    make_raw_repo(2, "team/grower", stars=75),
+                    make_raw_repo(3, "indie/fresh", stars=9),
+                ],
+            )
+
+            stdout_buf = io.StringIO()
+            with redirect_stdout(stdout_buf):
+                exit_code = cli.main(["--db", str(db_path), "--feed", "2026-12-29"])
+
+            self.assertEqual(exit_code, 0)
+            out = stdout_buf.getvalue()
+            self.assertIn("## Новые находки", out)
+            self.assertIn("## Растущие проекты", out)
+            self.assertIn("Почему в ленте:", out)
+            self.assertIn("Проверка: Не проверено", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
