@@ -98,6 +98,7 @@ def refresh_known(
     run_id: str | None = None,
     observed_at: str | None = None,
     fetcher: Callable[[list[int]], list[dict[str, object]]] | None = None,
+    *, daily_limit: int | None = None,
 ) -> RunResult:
     """Refresh snapshots for all repository IDs already present in SQLite."""
     actual_run_id = run_id or uuid.uuid4().hex
@@ -106,7 +107,10 @@ def refresh_known(
     conn = storage.connect(db_path)
     try:
         storage.init_db(conn)
-        known_ids = storage.list_known_repo_ids(conn)
+        if daily_limit is None:
+            known_ids = storage.list_known_repo_ids(conn)
+        else:
+            known_ids = storage.daily_refresh_ids(conn, actual_observed_at[:10], daily_limit)
     finally:
         conn.close()
 
