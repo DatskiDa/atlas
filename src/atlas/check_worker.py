@@ -4,6 +4,7 @@ import ctypes
 import json
 import re
 import sys
+import tomllib
 
 MAX_MANIFEST_BYTES = 512 * 1024
 MAX_ASSET_BYTES = 16 * 1024 * 1024
@@ -57,6 +58,41 @@ def pinned_packages(filename: str, content: str) -> tuple[list[tuple[str, str]],
             match = re.fullmatch(r"([A-Za-z0-9][A-Za-z0-9._-]*)\s*==\s*(\d+(?:\.\d+)*(?:(?:a|b|rc)\d+)?)", line)
             if match:
                 pairs.append(match.groups())
+            else:
+                skipped += 1
+    elif filename == "pylock.toml":
+        try:
+            lock = tomllib.loads(content)
+        except tomllib.TOMLDecodeError as exc:
+            raise CheckError("Некорректный pylock.toml.") from exc
+        if lock.get("lock-version") != "1.0" or not isinstance(lock.get("packages"), list):
+            raise CheckError("Ожидался pylock.toml 1.0 с packages.")
+        for package in lock["packages"]:
+            if not isinstance(package, dict):
+                raise CheckError("Некорректная запись pylock.toml.")
+            name, version = package.get("name"), package.get("version")
+            if (isinstance(name, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name)
+                    and isinstance(version, str) and re.fullmatch(r"[0-9][a-zA-Z0-9.!+_-]*", version)
+                    and not {"directory", "vcs", "archive"}.intersection(package)):
+                pairs.append((name, version))
+            else:
+                skipped += 1
+    elif filename == "package-lock.json":
+        lock = json.loads(content)
+        if (not isinstance(lock, dict) or lock.get("lockfileVersion") not in (2, 3)
+                or not isinstance(lock.get("packages"), dict)):
+            raise CheckError("Ожидался package-lock.json версии 2 или 3.")
+        for path, package in lock["packages"].items():
+            if not path:
+                continue
+            if not isinstance(package, dict):
+                raise CheckError("Некорректная запись package-lock.json.")
+            name = package.get("name", path.rpartition("node_modules/")[2])
+            version = package.get("version")
+            if ("node_modules/" in path and not package.get("link")
+                    and isinstance(name, str) and re.fullmatch(r"(@[\w.-]+/)?[\w.-]+", name, re.ASCII)
+                    and isinstance(version, str) and re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?", version)):
+                pairs.append((name, version))
             else:
                 skipped += 1
     elif filename == "package.json":

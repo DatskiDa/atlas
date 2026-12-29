@@ -289,7 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument(
         "--check-dependencies", type=int, metavar="REPO_ID",
-        help="Проверить точные версии прямых зависимостей публичного проекта через OSV.",
+        help="Проверить версии из манифеста или lock-файла публичного проекта через OSV.",
     )
     parser.add_argument("--manifest", choices=dependencies.MANIFESTS)
     modes.add_argument(
