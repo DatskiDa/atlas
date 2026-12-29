@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Callable, Sequence
 
 from atlas import storage
-from compass.validation import validate_batch
+from compass.validation import RejectedRecord, validate_batch
 from voyager.github import (
     DEFAULT_QUERY,
     VoyagerError,
@@ -147,6 +147,7 @@ def format_output(
     observed_at: str,
     query: str,
     rejected_count: int,
+    rejected_records: Sequence[RejectedRecord] = (),
 ) -> str:
     """Format terminal output for a single GitHub Search snapshot."""
     lines = [
@@ -159,17 +160,22 @@ def format_output(
 
     if not items:
         lines.append("Подходящих репозиториев не найдено.")
-        return "\n".join(lines)
+    else:
+        for idx, item in enumerate(items, start=1):
+            full_name = sanitize_text(str(item["full_name"]))
+            description = sanitize_text(item["description"] if item["description"] is not None else None)
+            stars = item["stars"]
+            pushed_at = item["pushed_at"] or "неизвестно"
+            url = sanitize_text(str(item["html_url"]))
+            lines.append(f"{idx}. {full_name}  [stars: {stars} | pushed_at: {pushed_at}]")
+            lines.append(f"   {description}")
+            lines.append(f"   {url}")
 
-    for idx, item in enumerate(items, start=1):
-        full_name = sanitize_text(str(item["full_name"]))
-        description = sanitize_text(item["description"] if item["description"] is not None else None)
-        stars = item["stars"]
-        pushed_at = item["pushed_at"] or "неизвестно"
-        url = sanitize_text(str(item["html_url"]))
-        lines.append(f"{idx}. {full_name}  [stars: {stars} | pushed_at: {pushed_at}]")
-        lines.append(f"   {description}")
-        lines.append(f"   {url}")
+    if rejected_records:
+        lines.append("")
+        lines.append("Причины отклонения Compass:")
+        for rec in rejected_records:
+            lines.append(f"- запись #{rec.index} [{rec.field}]: {rec.reason}")
 
     return "\n".join(lines)
 

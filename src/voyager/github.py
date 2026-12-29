@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import os
+import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 DEFAULT_QUERY = "topic:artificial-intelligence archived:false fork:false"
 GITHUB_SEARCH_URL = "https://api.github.com/search/repositories"
@@ -17,41 +20,116 @@ class VoyagerError(Exception):
     """Raised when Voyager cannot fetch or parse data from an external source."""
 
 
-def _get_json(url: str, timeout: float = 15.0) -> Any:
-    """Perform a GET request to GitHub REST API and return parsed JSON."""
-    request = urllib.request.Request(
-        url,
-        headers={
-            "Accept": "application/vnd.github+json",
-            "User-Agent": "atlas-voyager/0.1",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
+class VoyagerTimeoutError(VoyagerError):
+    """Raised when a request to an external source times out."""
 
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            status = getattr(response, "status", 200)
-            body = response.read().decode("utf-8")
-    except urllib.error.HTTPError as exc:
-        if exc.code == 403:
-            raise VoyagerError(
-                "GitHub API вернул 403 (возможно, превышен лимит запросов без токена)."
-            ) from exc
-        raise VoyagerError(f"GitHub API вернул HTTP {exc.code}: {exc.reason}") from exc
-    except urllib.error.URLError as exc:
-        raise VoyagerError(f"Не удалось подключиться к GitHub API: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise VoyagerError("Превышено время ожидания ответа от GitHub API.") from exc
-    except OSError as exc:
-        raise VoyagerError(f"Сетевая ошибка при обращении к GitHub API: {exc}") from exc
 
-    if status != 200:
-        raise VoyagerError(f"GitHub API вернул неожиданный статус HTTP {status}.")
+class VoyagerRateLimitError(VoyagerError):
+    """Raised when the external API rejects a request due to rate limiting."""
 
-    try:
-        return json.loads(body)
-    except json.JSONDecodeError as exc:
-        raise VoyagerError("GitHub API вернул некорректный JSON.") from exc
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _parse_retry_after(headers: Any) -> float | None:
+    """Extract wait duration in seconds from Retry-After or X-RateLimit-Reset headers."""
+    if headers is None:
+        return None
+    retry_after = headers.get("Retry-After")
+    if retry_after is not None:
+        try:
+            return max(0.0, float(retry_after))
+        except ValueError:
+            pass
+    reset_ts = headers.get("X-RateLimit-Reset")
+    if reset_ts is not None:
+        try:
+            return max(0.0, float(reset_ts) - time.time())
+        except ValueError:
+            pass
+    return None
+
+
+def _is_rate_limit_403(exc: urllib.error.HTTPError) -> bool:
+    headers = getattr(exc, "headers", None)
+    if headers is not None:
+        if headers.get("X-RateLimit-Remaining") == "0":
+            return True
+        if headers.get("Retry-After") is not None:
+            return True
+    reason_lower = str(getattr(exc, "reason", "")).lower()
+    return "rate limit" in reason_lower or "forbidden" in reason_lower
+
+
+def _build_headers() -> dict[str, str]:
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "atlas-voyager/0.1",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _get_json(
+    url: str,
+    timeout: float = 15.0,
+    max_retries: int = 2,
+    backoff_seconds: float = 1.0,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> Any:
+    """Perform a GET request to GitHub REST API with retries on transient failures."""
+    request = urllib.request.Request(url, headers=_build_headers())
+    attempts = max(1, max_retries + 1)
+
+    for attempt in range(attempts):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                status = getattr(response, "status", 200)
+                body = response.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429 or (exc.code == 403 and _is_rate_limit_403(exc)):
+                retry_after = _parse_retry_after(getattr(exc, "headers", None))
+                wait_hint = f" Повторить через {int(retry_after)} с." if retry_after is not None else ""
+                raise VoyagerRateLimitError(
+                    f"GitHub API ограничил запросы (HTTP {exc.code}).{wait_hint}",
+                    retry_after=retry_after,
+                ) from exc
+            if 500 <= exc.code < 600 and attempt < attempts - 1:
+                sleeper(backoff_seconds * (2 ** attempt))
+                continue
+            raise VoyagerError(f"GitHub API вернул HTTP {exc.code}: {exc.reason}") from exc
+        except (TimeoutError, socket.timeout) as exc:
+            if attempt < attempts - 1:
+                sleeper(backoff_seconds * (2 ** attempt))
+                continue
+            raise VoyagerTimeoutError("Превышено время ожидания ответа от GitHub API.") from exc
+        except urllib.error.URLError as exc:
+            is_timeout = isinstance(exc.reason, (TimeoutError, socket.timeout))
+            if attempt < attempts - 1:
+                sleeper(backoff_seconds * (2 ** attempt))
+                continue
+            if is_timeout:
+                raise VoyagerTimeoutError("Превышено время ожидания ответа от GitHub API.") from exc
+            raise VoyagerError(f"Не удалось подключиться к GitHub API: {exc.reason}") from exc
+        except OSError as exc:
+            if attempt < attempts - 1:
+                sleeper(backoff_seconds * (2 ** attempt))
+                continue
+            raise VoyagerError(f"Сетевая ошибка при обращении к GitHub API: {exc}") from exc
+
+        if status != 200:
+            raise VoyagerError(f"GitHub API вернул неожиданный статус HTTP {status}.")
+
+        try:
+            return json.loads(body)
+        except json.JSONDecodeError as exc:
+            raise VoyagerError("GitHub API вернул некорректный JSON.") from exc
+
+    raise VoyagerError("Не удалось получить ответ от GitHub API.")
 
 
 def search_repositories(
