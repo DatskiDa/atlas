@@ -2,6 +2,7 @@
 
 Ежедневная лента полезных open-source проектов с GitHub на Python и SQLite. Atlas автоматически собирает свежие ИИ-инструменты, сохраняет историю их звёзд по дням, находит новые и быстро растущие репозитории, объясняет причину попадания каждого проекта в подборку и отдельно отслеживает статус проверок безопасности для каждой версии.
 
+![CI](https://github.com/DatskiDa/atlas/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.11%2B-e85d04?style=flat&logo=python&logoColor=white&labelColor=24292f)
 ![SQLite](https://img.shields.io/badge/SQLite-stdlib-3b82f6?style=flat&logo=sqlite&logoColor=white&labelColor=24292f)
 ![License](https://img.shields.io/badge/лицензия-MIT-6e7681?style=flat&labelColor=24292f)
