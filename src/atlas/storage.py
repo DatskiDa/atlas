@@ -135,11 +135,13 @@ def fetch_daily_history(
     """
     rows = conn.execute(
         """
-        WITH day_today AS (
-            SELECT * FROM daily_snapshots WHERE obs_day = :target_date
-        ),
-        day_prev AS (
-            SELECT * FROM daily_snapshots WHERE obs_day = date(:target_date, '-1 day')
+        WITH paired AS (
+            SELECT repo_id,
+                   MAX(CASE WHEN obs_day = :target_date THEN run_id END) AS today_id,
+                   MAX(CASE WHEN obs_day < :target_date THEN run_id END) AS prev_id
+            FROM daily_snapshots
+            WHERE obs_day IN (:target_date, date(:target_date, '-1 day'))
+            GROUP BY repo_id
         )
         SELECT
             r.repo_id,
@@ -168,10 +170,9 @@ def fetch_daily_history(
                 WHEN t.repo_id IS NOT NULL AND p.repo_id IS NULL THEN 'missing_previous_day'
                 ELSE 'missing_target_day'
             END AS status
-        FROM repositories AS r
-        LEFT JOIN day_today AS t ON t.repo_id = r.repo_id
-        LEFT JOIN day_prev AS p ON p.repo_id = r.repo_id
-        WHERE t.repo_id IS NOT NULL OR p.repo_id IS NOT NULL
+        FROM paired AS r
+        LEFT JOIN snapshots AS t ON t.repo_id = r.repo_id AND t.run_id = r.today_id
+        LEFT JOIN snapshots AS p ON p.repo_id = r.repo_id AND p.run_id = r.prev_id
         ORDER BY
             CASE WHEN stars_delta IS NULL THEN 1 ELSE 0 END ASC,
             stars_delta DESC,
