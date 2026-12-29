@@ -40,6 +40,16 @@ def make_raw_repo(
 
 
 class TestCompassValidation(unittest.TestCase):
+    def test_malformed_and_mismatched_urls_do_not_stop_the_batch(self) -> None:
+        result = validate_batch([
+            make_raw_repo(html_url="https://["),
+            make_raw_repo(html_url="https://github.com/other/project"),
+            make_raw_repo(html_url="https://github.com/example/ai-tool/issues"),
+            make_raw_repo(html_url="https://github.com/Example/AI-tool/"),
+        ])
+        self.assertEqual([r.field for r in result.rejected], ["html_url"] * 3)
+        self.assertEqual(len(result.accepted), 1)
+
     def test_only_explicit_public_repositories_are_accepted(self) -> None:
         unknown = make_raw_repo()
         del unknown["private"]
@@ -101,7 +111,7 @@ class TestAtlasStorageAndCli(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "atlas.db"
 
-            batch_day1 = [make_raw_repo(repo_id=1, full_name="org/old-name", stars=100)]
+            batch_day1 = [make_raw_repo(repo_id=1, full_name="org/old-name", html_url="https://github.com/org/old-name", stars=100)]
             cli.run_once(
                 db_path=db_path,
                 run_id="run-1",
