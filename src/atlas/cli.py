@@ -60,6 +60,7 @@ def run_once(
             observed_at=actual_observed_at,
             query=query,
             records=result.accepted,
+            hidden_ids=result.hidden_ids,
             rejected_count=len(result.rejected),
         )
     finally:
@@ -101,6 +102,7 @@ def refresh_known(
             observed_at=actual_observed_at,
             query=REFRESH_QUERY,
             records=result.accepted,
+            hidden_ids=result.hidden_ids,
             rejected_count=len(result.rejected),
         )
     finally:

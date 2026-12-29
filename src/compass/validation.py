@@ -35,6 +35,7 @@ class ValidationResult:
 
     accepted: list[ValidatedRepository]
     rejected: list[RejectedRecord]
+    hidden_ids: set[int]
 
 
 def _is_strict_int(value: Any) -> bool:
@@ -88,6 +89,9 @@ def validate_record(raw: Any) -> tuple[ValidatedRepository | None, tuple[str, st
     if not _is_strict_int(repo_id) or repo_id <= 0:
         return None, ("id", "must be a positive integer")
 
+    if raw.get("private") is not False or raw.get("visibility", "public") != "public":
+        return None, ("private", "repository must be public")
+
     full_name = raw.get("full_name")
     if not isinstance(full_name, str) or not full_name.strip():
         return None, ("full_name", "must be a non-empty string")
@@ -130,11 +134,14 @@ def validate_batch(items: list[Any]) -> ValidationResult:
     accepted: list[ValidatedRepository] = []
     rejected: list[RejectedRecord] = []
     seen_ids: set[int] = set()
+    hidden_ids: set[int] = set()
 
     for idx, item in enumerate(items):
         record, error = validate_record(item)
         if error is not None or record is None:
             field, reason = error if error is not None else ("record", "unknown error")
+            if field == "private":
+                hidden_ids.add(item["id"])
             rejected.append(RejectedRecord(index=idx, field=field, reason=reason))
             continue
 
@@ -151,4 +158,4 @@ def validate_batch(items: list[Any]) -> ValidationResult:
         seen_ids.add(record.repo_id)
         accepted.append(record)
 
-    return ValidationResult(accepted=accepted, rejected=rejected)
+    return ValidationResult(accepted=accepted, rejected=rejected, hidden_ids=hidden_ids)

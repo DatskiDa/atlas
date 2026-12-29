@@ -43,6 +43,7 @@ def save_run(
     query: str,
     records: Iterable[ValidatedRepository],
     rejected_count: int,
+    hidden_ids: Iterable[int] = (),
 ) -> bool:
     """Persist a run, repositories, and snapshots in a single transaction.
 
@@ -86,6 +87,14 @@ def save_run(
                 (repo.repo_id, run_id, repo.stars, repo.pushed_at, repo.full_name),
             )
 
+        conn.executemany(
+            "INSERT OR IGNORE INTO public_repositories VALUES (?)",
+            [(repo.repo_id,) for repo in records_list],
+        )
+        conn.executemany(
+            "DELETE FROM public_repositories WHERE repo_id = ?",
+            [(repo_id,) for repo_id in hidden_ids],
+        )
     return True
 
 
@@ -221,6 +230,7 @@ def fetch_feed_candidates(
             t.pushed_at,
             fs.first_seen_day
         FROM day_today AS t
+        JOIN public_repositories AS pub ON pub.repo_id = t.repo_id
         JOIN repositories AS r ON r.repo_id = t.repo_id
         JOIN first_seen AS fs ON fs.repo_id = t.repo_id
         LEFT JOIN day_prev AS p ON p.repo_id = t.repo_id
