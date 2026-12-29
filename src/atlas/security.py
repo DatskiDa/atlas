@@ -1,4 +1,4 @@
-"""Isolated, static security report storage and manifest checks for Atlas Stage 5.
+"""Static security report storage and manifest checks for Atlas Stage 5.
 
 Never executes external code or installers. Reports are strictly bound to
 (repo_id, version_ref) so a new unverified version never inherits an old report.
@@ -6,12 +6,12 @@ Never executes external code or installers. Reports are strictly bound to
 
 from __future__ import annotations
 
-import json
 import re
 import sqlite3
 from dataclasses import dataclass
 
-MAX_MANIFEST_BYTES = 512 * 1024
+from atlas.dependencies import CheckError, pinned_packages
+
 VALID_CHECK_KINDS = {"dependencies", "source", "release_file"}
 VALID_STATUSES = {"no_findings", "warning", "critical", "error"}
 UNVERIFIED_LABEL = "Не проверено"
@@ -36,66 +36,35 @@ def inspect_dependency_manifest(
     content: str,
     known_advisories: dict[str, str] | None = None,
 ) -> tuple[str, str]:
-    """Statically inspect a requirements.txt or package.json manifest without executing code.
-
-    Returns (status, summary).
-    """
-    if len(content.encode("utf-8")) > MAX_MANIFEST_BYTES:
-        return "error", f"Файл {filename} превышает лимит размера ({MAX_MANIFEST_BYTES} байт)."
-
+    """Offline checks against an explicitly supplied list of critical advisories."""
     if not known_advisories:
         return "error", "База предупреждений недоступна или пуста."
+    try:
+        pairs, skipped = pinned_packages(filename, content)
+    except CheckError as exc:
+        return "error", str(exc)
     advisories = {k.lower(): v for k, v in known_advisories.items()}
-    findings: list[str] = []
-    warnings: list[str] = []
-
-    lower_name = filename.lower()
-    if lower_name.endswith("requirements.txt"):
-        for raw_line in content.splitlines():
-            line = raw_line.split("#", 1)[0].strip()
-            if not line:
-                continue
-            lower_line = line.lower()
-            if lower_line.startswith("http://"):
-                warnings.append(f"небезопасная HTTP-ссылка: {line}")
-            if lower_line in advisories:
-                findings.append(f"{line}: {advisories[lower_line]}")
-            else:
-                pkg_name = lower_line.split("==")[0].split(">=")[0].split("<=")[0].strip()
-                if pkg_name in advisories:
-                    findings.append(f"{pkg_name}: {advisories[pkg_name]}")
-    elif lower_name.endswith("package.json"):
-        try:
-            data = json.loads(content)
-        except json.JSONDecodeError:
-            return "error", f"Некорректный JSON в {filename}."
-        if not isinstance(data, dict):
-            return "error", f"Ожидался JSON-объект в {filename}."
-        for section in ("dependencies", "devDependencies"):
-            deps = data.get(section)
-            if not isinstance(deps, dict):
-                continue
-            for pkg, ver in deps.items():
-                spec = f"{pkg}=={ver}".lower()
-                pkg_lower = str(pkg).lower()
-                if isinstance(ver, str) and ver.lower().startswith("http://"):
-                    warnings.append(f"небезопасная HTTP-ссылка: {pkg} ({ver})")
-                if spec in advisories:
-                    findings.append(f"{pkg}@{ver}: {advisories[spec]}")
-                elif pkg_lower in advisories:
-                    findings.append(f"{pkg}: {advisories[pkg_lower]}")
-    else:
-        return "error", f"Неподдерживаемый формат файла для проверки зависимостей: {filename}."
-
+    findings = []
+    for name, version in pairs:
+        key = f"{name}=={version}".lower()
+        message = advisories.get(key) or advisories.get(name.lower())
+        if message:
+            findings.append(f"{key}: {message}")
     if findings:
-        return "critical", "Критические уязвимости: " + "; ".join(findings)
-    if warnings:
-        return "warning", "Предупреждения: " + "; ".join(warnings)
+        return "critical", "; ".join(findings)
+    if not pairs or skipped:
+        return "warning", "Не все зависимости удалось проверить."
     return "no_findings", f"Проверен {filename}: обнаружений нет (не гарантирует безопасность)."
 
 
 def save_security_report(conn: sqlite3.Connection, report: SecurityReport) -> None:
     """Persist a version-bound security report."""
+    with conn:
+        insert_report(conn, report)
+
+
+def insert_report(conn: sqlite3.Connection, report: SecurityReport) -> None:
+    """Add a report inside the caller's transaction."""
     if not re.fullmatch(r"[0-9a-f]{40}", report.version_ref):
         raise ValueError("A full Git commit SHA is required")
     if report.check_kind not in VALID_CHECK_KINDS:
@@ -103,25 +72,24 @@ def save_security_report(conn: sqlite3.Connection, report: SecurityReport) -> No
     if report.status not in VALID_STATUSES:
         raise ValueError(f"Unsupported status: {report.status}")
 
-    with conn:
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO security_reports (
-                report_id, repo_id, version_ref, check_kind, checked_at, scope, status, summary
-            )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                report.report_id,
-                report.repo_id,
-                report.version_ref,
-                report.check_kind,
-                report.checked_at,
-                report.scope,
-                report.status,
-                report.summary,
-            ),
+    conn.execute(
+        """
+        INSERT INTO security_reports (
+            report_id, repo_id, version_ref, check_kind, checked_at, scope, status, summary
         )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            report.report_id,
+            report.repo_id,
+            report.version_ref,
+            report.check_kind,
+            report.checked_at,
+            report.scope,
+            report.status,
+            report.summary,
+        ),
+    )
 
 
 def get_version_security_status(
@@ -168,7 +136,7 @@ def _summarize(rows: list[sqlite3.Row]) -> tuple[str, bool]:
     for row in rows:
         key = (row["check_kind"], row["scope"])
         latest.setdefault(key, row)
-        if row["status"] != "error":
+        if row["status"] in ("critical", "no_findings"):
             completed.setdefault(key, row)
 
     # An interrupted recheck cannot clear a previous critical finding.
