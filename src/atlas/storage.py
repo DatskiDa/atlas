@@ -6,6 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
+from atlas.security import SecurityReport, insert_report
 from compass.validation import RejectedRecord, ValidatedRepository
 from voyager.github import FetchFailure
 
@@ -52,6 +53,7 @@ def save_run(
     rejections: list[RejectedRecord],
     hidden_ids: Iterable[int] = (),
     failures: Iterable[FetchFailure] = (),
+    report: SecurityReport | None = None,
 ) -> bool:
     """Persist a run, repositories, and snapshots in a single transaction.
 
@@ -116,6 +118,11 @@ def save_run(
             "DELETE FROM public_repositories WHERE repo_id = ?",
             [(repo_id,) for repo_id in hidden_ids],
         )
+        if report is not None:
+            if not any((r.repo_id, r.commit_sha) == (report.repo_id, report.version_ref)
+                       for r in records_list):
+                raise ValueError("Security report does not match the snapshot")
+            insert_report(conn, report)
     return True
 
 

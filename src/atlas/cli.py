@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 
-from atlas import feed, storage
+from atlas import dependencies, feed, security, storage
 from compass.validation import RejectedRecord, validate_batch
 from voyager.github import (
     DEFAULT_QUERY,
@@ -181,7 +181,7 @@ def format_output(
             stars = item["stars"]
             pushed_at = item["pushed_at"] or "неизвестно"
             url = sanitize_text(str(item["html_url"]))
-            lines.append(f"{idx}. {full_name}  [stars: {stars} | pushed_at: {pushed_at}]")
+            lines.append(f"{idx}. {full_name}  [id: {item.get('repo_id', '—')} | stars: {stars} | pushed_at: {pushed_at}]")
             lines.append(f"   {description}")
             lines.append(f"   {url}")
 
@@ -228,6 +228,43 @@ def format_feed_output(daily_feed: feed.DailyFeed) -> str:
     return "\n".join(lines)
 
 
+def check_dependencies(db_path: str, repo_id: int, filename: str) -> int:
+    """Record a new observation and its dependency check together."""
+    conn = storage.connect(db_path)
+    try:
+        storage.init_db(conn)
+        row = conn.execute(
+            "SELECT full_name FROM repositories JOIN public_repositories USING (repo_id) "
+            "WHERE repo_id = ?", (repo_id,),
+        ).fetchone()
+        if row is None:
+            raise dependencies.CheckError("Нужен известный Atlas публичный проект.")
+        raw = dependencies.public_head(repo_id, row["full_name"])
+        batch = validate_batch([raw])
+        if not batch.accepted:
+            raise dependencies.CheckError("Метаданные не прошли проверку Compass.")
+        observed = utc_now_iso()
+        try:
+            content = dependencies.read_manifest(raw, filename)
+            status, summary = dependencies.check_osv(filename, content)
+        except dependencies.CheckError as exc:
+            status, summary = "error", str(exc)
+        report = security.SecurityReport(
+            uuid.uuid4().hex, repo_id, raw["commit_sha"], "dependencies",
+            utc_now_iso(), filename, status, summary,
+        )
+        storage.save_run(conn, uuid.uuid4().hex, observed, "check:dependencies",
+                         batch.accepted, [], report=report)
+        print(sanitize_text(f"{row['full_name']} @ {report.version_ref} · "
+                            f"{filename} · {status} · {summary}"))
+        return 1 if status == "error" else 0
+    except dependencies.CheckError as exc:
+        print(f"Проверка не выполнена: {sanitize_text(str(exc))}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="atlas",
@@ -250,6 +287,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Путь к файлу SQLite (по умолчанию data/atlas.db).",
     )
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
+        "--check-dependencies", type=int, metavar="REPO_ID",
+        help="Проверить точные версии прямых зависимостей публичного проекта через OSV.",
+    )
+    parser.add_argument("--manifest", choices=dependencies.MANIFESTS)
     modes.add_argument(
         "--refresh-known",
         action="store_true",
@@ -282,6 +324,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.check_dependencies is not None:
+        return check_dependencies(args.db, args.check_dependencies, args.manifest or "requirements.txt")
+    if args.manifest:
+        parser.error("--manifest требует --check-dependencies")
 
     day = args.publish_feed or args.feed
     if day is not None:

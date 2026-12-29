@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
+import io
 import sys
+from contextlib import closing, redirect_stdout
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +15,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from atlas import cli, feed, security, storage
+from atlas import cli, dependencies, feed, security, storage
 
 
 def make_raw_repo(
@@ -33,6 +37,92 @@ def make_raw_repo(
 
 
 class TestStage5Security(unittest.TestCase):
+    def test_osv_rejects_incomplete_results(self) -> None:
+        for response in ({}, {"results": []}, {"results": [{"next_page_token": "more"}]},
+                         {"results": [{"vulns": [None]}]}):
+            with patch.object(dependencies, "_request", return_value=response):
+                with self.assertRaises(dependencies.CheckError):
+                    dependencies.check_osv("requirements.txt", "demo==1.0")
+
+    def test_osv_reports_skipped_ranges_and_only_sends_pins(self) -> None:
+        content = '{"dependencies": {"fixed": "1.2.3", "other": "^1.0.0"}}'
+        with patch.object(dependencies, "_request", return_value={"results": [{}]}) as post:
+            status, summary = dependencies.check_osv("package.json", content)
+        self.assertEqual(status, "warning")
+        self.assertIn("пропущено 1", summary)
+        post.assert_called_once_with(dependencies.OSV_URL, {"queries": [
+            {"package": {"ecosystem": "npm", "name": "fixed"}, "version": "1.2.3"},
+        ]})
+
+    def test_osv_match_is_not_automatically_critical(self) -> None:
+        response = {"results": [{"vulns": [{"id": "TEST-001"}]}]}
+        with patch.object(dependencies, "_request", return_value=response):
+            status, summary = dependencies.check_osv("requirements.txt", "demo==1.0")
+        self.assertEqual(status, "warning")
+        self.assertIn("TEST-001", summary)
+
+    def test_private_and_renamed_projects_stop_before_manifest_lookup(self) -> None:
+        for repo in ({"id": 1, "full_name": "org/demo", "private": True, "visibility": "private"},
+                     {"id": 1, "full_name": "org/other", "private": False, "visibility": "public"}):
+            with patch.object(dependencies, "_request", return_value=repo) as request:
+                with self.assertRaises(dependencies.CheckError):
+                    dependencies.public_head(1, "org/demo")
+                request.assert_called_once()
+
+    def test_manifest_rejects_size_mismatch(self) -> None:
+        bad = {"path": "requirements.txt", "type": "file", "size": 9,
+               "encoding": "base64", "content": "YQ=="}
+        with patch.object(dependencies, "_request", return_value=bad):
+            with self.assertRaises(dependencies.CheckError):
+                dependencies.read_manifest({"full_name": "org/demo", "commit_sha": "a" * 40},
+                                           "requirements.txt")
+
+    def test_report_for_wrong_commit_rolls_back_snapshot(self) -> None:
+        from compass.validation import validate_batch
+
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        storage.init_db(conn)
+        repo = make_raw_repo(1, "org/demo", 10, "2026-01-01T00:00:00Z")
+        report = security.SecurityReport("r", 1, "b" * 40, "dependencies",
+                                         "2026-01-01T00:00:00Z", "requirements.txt", "error", "offline")
+        with self.assertRaises(ValueError):
+            storage.save_run(conn, "bad", "2026-01-01T00:00:00Z", "check",
+                             validate_batch([repo]).accepted, [], report=report)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0], 0)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0], 0)
+
+    def test_no_pins_no_network(self) -> None:
+        with patch.object(dependencies, "_request") as request:
+            with self.assertRaises(dependencies.CheckError):
+                dependencies.check_osv("requirements.txt", "demo>=1.0")
+            request.assert_not_called()
+
+    def test_check_cli_saves_snapshot_and_error_for_exact_commit(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "atlas.db"
+            repo = make_raw_repo(1, "org/demo", 10, "2026-01-01T00:00:00Z")
+            del repo["commit_sha"]
+            repo["visibility"] = "public"
+            cli.run_once(db, fetcher=lambda *_: [repo], observed_at="2025-01-01T00:00:00Z")
+            sha = "b" * 40
+            content = b"demo==1.0"
+            manifest = {"path": "requirements.txt", "type": "file", "size": len(content),
+                        "encoding": "base64", "content": base64.b64encode(content).decode()}
+            for code, answer in [(0, {"results": [{}]}), (1, dependencies.CheckError("offline"))]:
+                responses = [repo, {"sha": sha}, manifest, answer]
+                with patch.object(dependencies, "_request", side_effect=responses) as request:
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(cli.main(["--db", str(db), "--check-dependencies", "1"]), code)
+                self.assertTrue(request.call_args_list[2].args[0].endswith("?ref=" + sha))
+            with closing(storage.connect(db)) as conn:
+                rows = conn.execute("SELECT version_ref, status FROM security_reports ORDER BY rowid")
+                self.assertEqual([tuple(r) for r in rows], [(sha, "no_findings"), (sha, "error")])
+                self.assertEqual(conn.execute(
+                    "SELECT count(*) FROM snapshots WHERE commit_sha = ?", (sha,)
+                ).fetchone()[0], 2)
+                self.assertIn("Ошибка", security.get_version_security_status(conn, 1, sha)[0])
+
     def test_missing_advisories_are_not_a_clean_scan(self) -> None:
         for missing in (None, {}):
             status, _ = security.inspect_dependency_manifest("requirements.txt", "demo==1.0", missing)
