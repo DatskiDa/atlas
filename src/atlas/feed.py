@@ -41,7 +41,6 @@ def build_daily_feed(
     new_limit: int = 5,
     growing_limit: int = 5,
     cooldown_days: int = 7,
-    record_exposure: bool = False,
 ) -> DailyFeed:
     """Select separate lists of new finds and growing projects for target_date.
 
@@ -125,8 +124,14 @@ def build_daily_feed(
             )
         )
 
-    if record_exposure:
-        exposures = [(item.repo_id, item.section) for item in new_finds + growing]
-        storage.record_feed_exposures(conn, feed_date=target_date, entries=exposures)
-
     return DailyFeed(target_date=target_date, new_finds=new_finds, growing=growing)
+
+
+def publish_daily_feed(
+    conn: sqlite3.Connection, target_date: str, cooldown_days: int = 7
+) -> DailyFeed:
+    """Register a local publication, never a preview, for the cooldown."""
+    daily = build_daily_feed(conn, target_date, cooldown_days=cooldown_days)
+    exposures = [(item.repo_id, item.section) for item in daily.new_finds + daily.growing]
+    storage.record_feed_exposures(conn, feed_date=target_date, entries=exposures)
+    return daily
