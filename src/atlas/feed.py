@@ -5,9 +5,9 @@ from __future__ import annotations
 import sqlite3
 from dataclasses import dataclass
 
-from atlas import storage
+from atlas import security, storage
 
-DEFAULT_SECURITY_STATUS = "Не проверено"
+DEFAULT_SECURITY_STATUS = security.UNVERIFIED_LABEL
 
 
 @dataclass(frozen=True)
@@ -56,7 +56,18 @@ def build_daily_feed(
         cooldown_days=cooldown_days,
     )
 
-    eligible = [c for c in candidates if int(c["repo_id"]) not in recently_shown]
+    eligible = []
+    security_labels: dict[int, str] = {}
+    for c in candidates:
+        repo_id = int(c["repo_id"])
+        if repo_id in recently_shown:
+            continue
+        version_ref = c["pushed_at"] if isinstance(c["pushed_at"], str) else None
+        sec_label, excluded = security.get_version_security_status(conn, repo_id, version_ref)
+        if excluded:
+            continue
+        security_labels[repo_id] = sec_label
+        eligible.append(c)
 
     new_candidates = [c for c in eligible if c["first_seen_day"] == target_date]
     new_candidates.sort(key=lambda c: (-int(c["stars_today"]), int(c["repo_id"])))
@@ -78,6 +89,7 @@ def build_daily_feed(
                 pushed_at=c["pushed_at"] if isinstance(c["pushed_at"], str) else None,
                 section="new",
                 selection_reason=f"Новая находка: впервые обнаружен {target_date} ({stars} звёзд)",
+                security_status=security_labels[repo_id],
             )
         )
 
@@ -109,6 +121,7 @@ def build_daily_feed(
                 pushed_at=c["pushed_at"] if isinstance(c["pushed_at"], str) else None,
                 section="growing",
                 selection_reason=f"Рост за сутки: +{delta} звёзд (с {prev_stars} до {stars})",
+                security_status=security_labels[repo_id],
             )
         )
 
