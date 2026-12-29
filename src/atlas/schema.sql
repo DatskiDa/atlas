@@ -91,3 +91,7 @@ SELECT ranked.obs_day, s.*
 FROM ranked
 JOIN snapshots AS s USING (repo_id, run_id)
 WHERE ranked.rn = 1;
+
+CREATE INDEX IF NOT EXISTS idx_runs_day
+    ON runs(substr(observed_at, 1, 10), observed_at, run_id);
+CREATE INDEX IF NOT EXISTS idx_snapshots_run ON snapshots(run_id, repo_id);
