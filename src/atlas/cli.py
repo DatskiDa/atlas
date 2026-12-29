@@ -55,7 +55,7 @@ def _save_batch(
     failures: tuple[FetchFailure, ...] = (),
 ) -> RunResult:
     result = validate_batch(raw_items)
-    unavailable = {item.repo_id for item in failures if item.status in (403, 404, 410)}
+    unavailable = {item.repo_id for item in failures if item.unavailable}
 
     conn = storage.connect(db_path)
     try:
@@ -67,6 +67,7 @@ def _save_batch(
             query=query,
             records=result.accepted,
             hidden_ids=result.hidden_ids | unavailable,
+            failures=failures,
             rejections=result.rejected,
         )
     finally:
@@ -340,8 +341,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         items, observed_at=result.observed_at, query=query,
         rejected_count=len(result.rejections), rejected_records=result.rejections,
     ))
+    skipped = 0
     for failure in result.failures:
-        print(f"Voyager · ID {failure.repo_id}: {sanitize_text(failure.reason)}", file=sys.stderr)
+        if failure.attempted:
+            print(f"Voyager · ID {failure.repo_id}: {sanitize_text(failure.reason)}", file=sys.stderr)
+        else:
+            skipped += 1
+    if skipped:
+        print(f"Без запроса осталось проектов: {skipped}", file=sys.stderr)
     return 2 if result.failures else 0
 
 

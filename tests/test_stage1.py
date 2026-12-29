@@ -95,6 +95,28 @@ class TestCompassValidation(unittest.TestCase):
 
 
 class TestAtlasStorageAndCli(unittest.TestCase):
+    def test_rate_limit_preserves_success_and_records_unattempted_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            items = [make_raw_repo(repo_id=i) for i in (1, 2, 3)]
+            cli.run_once(path, fetcher=lambda *_: items)
+            responses = [items[0], github.VoyagerRateLimitError("limit", status=403)]
+            with mock.patch.object(github, "fetch_repository_by_id", side_effect=responses) as fetch:
+                result = cli.refresh_known(path, run_id="limited")
+            self.assertEqual(fetch.call_count, 2)
+            self.assertEqual(result.accepted, 1)
+            conn = storage.connect(path)
+            try:
+                rows = conn.execute(
+                    "SELECT repo_id, attempted, http_status FROM ingestion_errors "
+                    "WHERE run_id = 'limited' ORDER BY repo_id"
+                )
+                self.assertEqual([tuple(r) for r in rows], [(2, 1, 403), (3, 0, None)])
+                self.assertEqual(len(storage.fetch_run_items(conn, "limited")), 1)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM public_repositories").fetchone()[0], 3)
+            finally:
+                conn.close()
+
     def test_refresh_continues_after_unavailable_repository(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "atlas.db"
