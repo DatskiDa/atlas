@@ -7,6 +7,7 @@ Never executes external code or installers. Reports are strictly bound to
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from dataclasses import dataclass
 
@@ -95,6 +96,8 @@ def inspect_dependency_manifest(
 
 def save_security_report(conn: sqlite3.Connection, report: SecurityReport) -> None:
     """Persist a version-bound security report."""
+    if not re.fullmatch(r"[0-9a-f]{40}", report.version_ref):
+        raise ValueError("A full Git commit SHA is required")
     if report.check_kind not in VALID_CHECK_KINDS:
         raise ValueError(f"Unsupported check_kind: {report.check_kind}")
     if report.status not in VALID_STATUSES:
@@ -138,7 +141,7 @@ def version_statuses(
 ) -> dict[int, tuple[str, bool]]:
     """Fetch one selected version per repository in batches of up to 800 parameters."""
     reports: dict[int, list[sqlite3.Row]] = {key: [] for key, _ in versions}
-    pairs = [(key, ref) for key, ref in versions if ref]
+    pairs = [(key, ref) for key, ref in versions if ref and re.fullmatch(r"[0-9a-f]{40}", ref)]
     for start in range(0, len(pairs), 400):
         batch = pairs[start:start + 400]
         placeholders = ", ".join(["(?, ?)"] * len(batch))

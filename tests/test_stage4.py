@@ -27,6 +27,7 @@ def make_raw_repo(
     return {
         "id": repo_id,
         "private": False,
+        "commit_sha": f"{repo_id:040x}",
         "full_name": full_name,
         "html_url": f"https://github.com/{full_name}",
         "description": description,
@@ -56,7 +57,7 @@ class TestStage4FeedSelection(unittest.TestCase):
                 with conn:
                     conn.execute("DELETE FROM public_repositories WHERE repo_id = 2")
                 security.save_security_report(conn, security.SecurityReport(
-                    "scan", 3, str(items[2]["pushed_at"]), "dependencies",
+                    "scan", 3, str(items[2]["commit_sha"]), "dependencies",
                     "2026-01-02T10:00:00Z", "manifest", "critical", "finding",
                 ))
                 self.assertEqual(feed.read_daily_feed(conn, day).new_finds, [first.new_finds[2]])

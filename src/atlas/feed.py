@@ -22,6 +22,7 @@ class FeedItem:
     stars: int
     stars_delta: int | None
     pushed_at: str | None
+    commit_sha: str | None
     section: str
     selection_reason: str
     security_status: str = DEFAULT_SECURITY_STATUS
@@ -58,7 +59,7 @@ def build_daily_feed(
 
     candidates = [c for c in candidates if c["repo_id"] not in recently_shown]
     statuses = security.version_statuses(conn, [
-        (int(c["repo_id"]), c["pushed_at"] if isinstance(c["pushed_at"], str) else None)
+        (int(c["repo_id"]), c["commit_sha"] if isinstance(c["commit_sha"], str) else None)
         for c in candidates
     ])
     eligible = [c for c in candidates if not statuses[int(c["repo_id"])][1]]
@@ -84,6 +85,7 @@ def build_daily_feed(
                 pushed_at=c["pushed_at"] if isinstance(c["pushed_at"], str) else None,
                 section="new",
                 selection_reason=f"Новая находка: впервые обнаружен {target_date} ({stars} звёзд)",
+                commit_sha=c["commit_sha"] if isinstance(c["commit_sha"], str) else None,
                 security_status=statuses[repo_id][0],
             )
         )
@@ -117,6 +119,7 @@ def build_daily_feed(
                 pushed_at=c["pushed_at"] if isinstance(c["pushed_at"], str) else None,
                 section="growing",
                 selection_reason=f"Рост за сутки: +{delta} звёзд (с {prev_stars} до {stars})",
+                commit_sha=c["commit_sha"] if isinstance(c["commit_sha"], str) else None,
                 security_status=statuses[repo_id][0],
             )
         )
@@ -128,7 +131,7 @@ def _published(conn: sqlite3.Connection, day: str) -> DailyFeed | None:
     rows = storage.fetch_edition(conn, day)
     if rows is None:
         return None
-    statuses = security.version_statuses(conn, [(r["repo_id"], r["pushed_at"]) for r in rows])
+    statuses = security.version_statuses(conn, [(r["repo_id"], r["commit_sha"]) for r in rows])
     daily = DailyFeed(day, [], [])
     for row in rows:
         label, excluded = statuses[row["repo_id"]]

@@ -23,6 +23,7 @@ def make_raw_repo(
     return {
         "id": repo_id,
         "private": False,
+        "commit_sha": f"{repo_id:040x}",
         "full_name": full_name,
         "html_url": f"https://github.com/{full_name}",
         "description": "Synthetic AI project",
@@ -81,11 +82,21 @@ class TestStage5Security(unittest.TestCase):
         status_err, _ = security.inspect_dependency_manifest("package.json", "{broken json")
         self.assertEqual(status_err, "error")
 
+    def test_legacy_timestamp_cannot_be_used_as_a_commit(self) -> None:
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        storage.init_db(conn)
+        with self.assertRaises(ValueError):
+            security.save_security_report(conn, security.SecurityReport(
+                "old", 1, "2026-01-01T00:00:00Z", "dependencies",
+                "2026-01-02T00:00:00Z", "requirements.txt", "no_findings", "old",
+            ))
+
     def test_unverified_new_version_does_not_inherit_old_report(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "atlas.db"
 
-            # Day 1: repo at version v1 (pushed_at = 2026-12-28T10:00:00Z)
+            # First known commit
             cli.run_once(
                 db_path=db_path,
                 run_id="day1",
@@ -102,7 +113,7 @@ class TestStage5Security(unittest.TestCase):
                     security.SecurityReport(
                         report_id="rep-v1",
                         repo_id=1,
-                        version_ref="2026-12-28T10:00:00Z",
+                        version_ref=f"{1:040x}",
                         check_kind="dependencies",
                         checked_at="2026-12-28T12:05:00Z",
                         scope="requirements.txt",
@@ -113,17 +124,24 @@ class TestStage5Security(unittest.TestCase):
 
                 # For v1: verified
                 label_v1, excluded_v1 = security.get_version_security_status(
-                    conn, 1, "2026-12-28T10:00:00Z"
+                    conn, 1, f"{1:040x}"
                 )
                 self.assertIn("Проверено", label_v1)
                 self.assertFalse(excluded_v1)
 
-                # For new v2 (pushed_at changed): MUST NOT inherit v1 report
+                # A different SHA with the same timestamp must not inherit the report.
                 label_v2, excluded_v2 = security.get_version_security_status(
-                    conn, 1, "2026-12-29T10:00:00Z"
+                    conn, 1, "f" * 40
                 )
                 self.assertEqual(label_v2, security.UNVERIFIED_LABEL)
                 self.assertFalse(excluded_v2)
+                for hour, version in enumerate((None, "f" * 40), 12):
+                    changed = make_raw_repo(1, "org/tool", 51, "2026-12-28T10:00:00Z")
+                    changed["commit_sha"] = version
+                    cli.run_once(db_path, observed_at=f"2026-12-29T{hour}:00:00Z",
+                                 fetcher=lambda *_: [changed])
+                    daily = feed.build_daily_feed(conn, "2026-12-29")
+                    self.assertEqual(daily.growing[0].security_status, "Не проверено")
             finally:
                 conn.close()
 
@@ -148,7 +166,7 @@ class TestStage5Security(unittest.TestCase):
                     security.SecurityReport(
                         report_id="rep-crit",
                         repo_id=2,
-                        version_ref="2026-12-29T09:00:00Z",
+                        version_ref=f"{2:040x}",
                         check_kind="dependencies",
                         checked_at="2026-12-29T12:10:00Z",
                         scope="requirements.txt",
