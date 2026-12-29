@@ -29,6 +29,7 @@ def make_raw_repo(
 ) -> dict[str, object]:
     return {
         "id": repo_id,
+        "private": False,
         "full_name": full_name,
         "html_url": html_url,
         "description": description,
@@ -39,6 +40,16 @@ def make_raw_repo(
 
 
 class TestCompassValidation(unittest.TestCase):
+    def test_only_explicit_public_repositories_are_accepted(self) -> None:
+        unknown = make_raw_repo()
+        del unknown["private"]
+        result = validate_batch([
+            unknown, dict(unknown, private=True), dict(unknown, private=0),
+            dict(unknown, private=False, visibility="internal"), make_raw_repo(),
+        ])
+        self.assertEqual(len(result.accepted), 1)
+        self.assertEqual([r.field for r in result.rejected], ["private"] * 4)
+
     def test_accepts_null_description_and_extra_fields(self) -> None:
         raw = [make_raw_repo(description=None, pushed_at=None)]
         result = validate_batch(raw)
@@ -73,6 +84,19 @@ class TestCompassValidation(unittest.TestCase):
 
 
 class TestAtlasStorageAndCli(unittest.TestCase):
+    def test_private_refresh_removes_previous_feed_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            cli.run_once(path, observed_at="2026-01-01T12:00:00Z",
+                         fetcher=lambda *_: [make_raw_repo()])
+            cli.refresh_known(path, fetcher=lambda _: [dict(make_raw_repo(), private=True)])
+            conn = storage.connect(path)
+            try:
+                self.assertEqual(storage.fetch_feed_candidates(conn, "2026-01-01"), [])
+                self.assertEqual(storage.list_known_repo_ids(conn), [101])
+            finally:
+                conn.close()
+
     def test_idempotent_replay_and_star_history_and_rename(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "atlas.db"

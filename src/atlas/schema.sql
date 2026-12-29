@@ -52,3 +52,7 @@ CREATE TABLE IF NOT EXISTS security_reports (
 
 CREATE INDEX IF NOT EXISTS idx_security_reports_repo_version
     ON security_reports(repo_id, version_ref);
+
+CREATE TABLE IF NOT EXISTS public_repositories (
+    repo_id INTEGER PRIMARY KEY REFERENCES repositories(repo_id)
+);

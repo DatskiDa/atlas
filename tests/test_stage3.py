@@ -110,6 +110,7 @@ class TestCompassAndRecovery(unittest.TestCase):
         raw = [
             {
                 "id": 10,
+                "private": False,
                 "full_name": "org/good",
                 "html_url": "https://github.com/org/good",
                 "description": "Valid",
@@ -118,6 +119,7 @@ class TestCompassAndRecovery(unittest.TestCase):
             },
             {
                 "id": -1,
+                "private": False,
                 "full_name": "org/bad",
                 "html_url": "https://github.com/org/bad",
                 "description": None,
@@ -150,6 +152,7 @@ class TestCompassAndRecovery(unittest.TestCase):
             batch = [
                 {
                     "id": 77,
+                    "private": False,
                     "full_name": "org/resilient",
                     "html_url": "https://github.com/org/resilient",
                     "description": "Resilient tool",

@@ -24,6 +24,7 @@ def make_raw_repo(
 ) -> dict[str, object]:
     return {
         "id": repo_id,
+        "private": False,
         "full_name": full_name,
         "html_url": f"https://github.com/{full_name}",
         "description": f"Synthetic project {repo_id}",
