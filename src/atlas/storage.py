@@ -135,29 +135,11 @@ def fetch_daily_history(
     """
     rows = conn.execute(
         """
-        WITH daily_ranked AS (
-            SELECT
-                s.repo_id,
-                s.stars,
-                s.pushed_at,
-                s.observed_full_name, s.observed_url, s.observed_description,
-                u.observed_at,
-                substr(u.observed_at, 1, 10) AS obs_day,
-                ROW_NUMBER() OVER (
-                    PARTITION BY s.repo_id, substr(u.observed_at, 1, 10)
-                    ORDER BY u.observed_at DESC, s.run_id DESC
-                ) AS rn
-            FROM snapshots AS s
-            JOIN runs AS u ON u.run_id = s.run_id
-            JOIN repositories AS r ON r.repo_id = s.repo_id
-        ),
-        day_today AS (
-            SELECT * FROM daily_ranked
-            WHERE rn = 1 AND obs_day = :target_date
+        WITH day_today AS (
+            SELECT * FROM daily_snapshots WHERE obs_day = :target_date
         ),
         day_prev AS (
-            SELECT * FROM daily_ranked
-            WHERE rn = 1 AND obs_day = date(:target_date, '-1 day')
+            SELECT * FROM daily_snapshots WHERE obs_day = date(:target_date, '-1 day')
         )
         SELECT
             r.repo_id,
@@ -207,23 +189,7 @@ def fetch_feed_candidates(
     """Return repositories observed on target_date with first-seen day and 24h star delta."""
     rows = conn.execute(
         """
-        WITH daily_ranked AS (
-            SELECT
-                s.repo_id,
-                s.stars,
-                s.pushed_at,
-                s.observed_full_name, s.observed_url, s.observed_description,
-                u.observed_at,
-                substr(u.observed_at, 1, 10) AS obs_day,
-                ROW_NUMBER() OVER (
-                    PARTITION BY s.repo_id, substr(u.observed_at, 1, 10)
-                    ORDER BY u.observed_at DESC, s.run_id DESC
-                ) AS rn
-            FROM snapshots AS s
-            JOIN runs AS u ON u.run_id = s.run_id
-            JOIN repositories AS r ON r.repo_id = s.repo_id
-        ),
-        first_seen AS (
+        WITH first_seen AS (
             SELECT
                 s.repo_id,
                 MIN(substr(u.observed_at, 1, 10)) AS first_seen_day
@@ -232,12 +198,10 @@ def fetch_feed_candidates(
             GROUP BY s.repo_id
         ),
         day_today AS (
-            SELECT * FROM daily_ranked
-            WHERE rn = 1 AND obs_day = :target_date
+            SELECT * FROM daily_snapshots WHERE obs_day = :target_date
         ),
         day_prev AS (
-            SELECT * FROM daily_ranked
-            WHERE rn = 1 AND obs_day = date(:target_date, '-1 day')
+            SELECT * FROM daily_snapshots WHERE obs_day = date(:target_date, '-1 day')
         )
         SELECT
             r.repo_id,

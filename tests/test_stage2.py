@@ -73,6 +73,17 @@ class TestStage2DailyHistory(unittest.TestCase):
         self.assertEqual(item["html_url"], "https://github.com/org/old")
         self.assertIsNone(item["description"])
 
+    def test_history_and_feed_resolve_tied_timestamps_the_same_way(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            for run, stars in [("b", 20), ("a", 10)]:
+                cli.run_once(path, run_id=run, observed_at="2026-01-01T12:00:00Z",
+                             fetcher=lambda *_: [make_raw_repo(1, "org/tool", stars)])
+            with closing(storage.connect(path)) as conn:
+                for fetch in (storage.fetch_daily_history, storage.fetch_feed_candidates):
+                    rows = fetch(conn, "2026-01-01")
+                    self.assertEqual([row["stars_today"] for row in rows], [20])
+
     def test_daily_delta_missing_days_and_renames(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = Path(tmpdir) / "atlas.db"

@@ -75,3 +75,19 @@ CREATE TABLE IF NOT EXISTS ingestion_errors (
     reason TEXT NOT NULL,
     PRIMARY KEY (run_id, repo_id)
 );
+
+-- One observation per repository and UTC day. Resolve equal timestamps by run ID.
+CREATE VIEW IF NOT EXISTS daily_snapshots AS
+WITH ranked AS (
+    SELECT s.repo_id, s.run_id, substr(u.observed_at, 1, 10) AS obs_day,
+           ROW_NUMBER() OVER (
+               PARTITION BY substr(u.observed_at, 1, 10), s.repo_id
+               ORDER BY u.observed_at DESC, s.run_id DESC
+           ) AS rn
+    FROM runs AS u
+    JOIN snapshots AS s ON s.run_id = u.run_id
+)
+SELECT ranked.obs_day, s.*
+FROM ranked
+JOIN snapshots AS s USING (repo_id, run_id)
+WHERE ranked.rn = 1;
