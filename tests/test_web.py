@@ -52,6 +52,14 @@ def _make_raw(
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/httpx not installed")
 class TestStage6Web(unittest.TestCase):
+    def test_static_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with TestClient(create_app(Path(tmp) / "atlas.db")) as client:
+                for name in ("atlas.css", "theme-init.js", "theme.js", "catalog.js", "project.js"):
+                    response = client.get("/static/" + name)
+                    self.assertEqual(response.status_code, 200, name)
+                    self.assertTrue(response.content)
+
     def _seed_db(self, db_path: Path) -> None:
         sha_v1 = "a" * 40
         # Day 1
