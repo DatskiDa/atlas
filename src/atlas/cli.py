@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
@@ -35,20 +36,21 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def run_once(
-    db_path: Path | str = DEFAULT_DB_PATH,
-    query: str = DEFAULT_QUERY,
-    limit: int = 10,
-    run_id: str | None = None,
-    observed_at: str | None = None,
-    fetcher: Callable[[str, int], list[dict[str, object]]] | None = None,
-) -> tuple[str, str, int, int]:
-    """Run one fetch-validate-store cycle and return (run_id, observed_at, accepted, rejected)."""
-    actual_run_id = run_id or uuid.uuid4().hex
-    actual_observed_at = observed_at or utc_now_iso()
-    actual_fetcher = fetcher or search_repositories
+@dataclass(frozen=True)
+class RunResult:
+    run_id: str
+    observed_at: str
+    accepted: int
+    rejections: list[RejectedRecord]
 
-    raw_items = actual_fetcher(query, limit)
+
+def _save_batch(
+    db_path: Path | str,
+    run_id: str,
+    observed_at: str,
+    query: str,
+    raw_items: list[dict[str, object]],
+) -> RunResult:
     result = validate_batch(raw_items)
 
     conn = storage.connect(db_path)
@@ -56,16 +58,34 @@ def run_once(
         storage.init_db(conn)
         storage.save_run(
             conn=conn,
-            run_id=actual_run_id,
-            observed_at=actual_observed_at,
+            run_id=run_id,
+            observed_at=observed_at,
             query=query,
             records=result.accepted,
-            rejected_count=len(result.rejected),
+            hidden_ids=result.hidden_ids,
+            rejections=result.rejected,
         )
     finally:
         conn.close()
 
-    return actual_run_id, actual_observed_at, len(result.accepted), len(result.rejected)
+    return RunResult(run_id, observed_at, len(result.accepted), result.rejected)
+
+
+def run_once(
+    db_path: Path | str = DEFAULT_DB_PATH,
+    query: str = DEFAULT_QUERY,
+    limit: int = 10,
+    run_id: str | None = None,
+    observed_at: str | None = None,
+    fetcher: Callable[[str, int], list[dict[str, object]]] | None = None,
+) -> RunResult:
+    """Run one fetch-validate-store cycle and return the validated batch summary."""
+    actual_run_id = run_id or uuid.uuid4().hex
+    actual_observed_at = observed_at or utc_now_iso()
+    actual_fetcher = fetcher or search_repositories
+
+    raw_items = actual_fetcher(query, limit)
+    return _save_batch(db_path, actual_run_id, actual_observed_at, query, raw_items)
 
 
 def refresh_known(
@@ -73,7 +93,7 @@ def refresh_known(
     run_id: str | None = None,
     observed_at: str | None = None,
     fetcher: Callable[[list[int]], list[dict[str, object]]] | None = None,
-) -> tuple[str, str, int, int]:
+) -> RunResult:
     """Refresh snapshots for all repository IDs already present in SQLite."""
     actual_run_id = run_id or uuid.uuid4().hex
     actual_observed_at = observed_at or utc_now_iso()
@@ -87,26 +107,10 @@ def refresh_known(
         conn.close()
 
     if not known_ids:
-        return actual_run_id, actual_observed_at, 0, 0
+        return RunResult(actual_run_id, actual_observed_at, 0, [])
 
     raw_items = actual_fetcher(known_ids)
-    result = validate_batch(raw_items)
-
-    conn = storage.connect(db_path)
-    try:
-        storage.init_db(conn)
-        storage.save_run(
-            conn=conn,
-            run_id=actual_run_id,
-            observed_at=actual_observed_at,
-            query=REFRESH_QUERY,
-            records=result.accepted,
-            rejected_count=len(result.rejected),
-        )
-    finally:
-        conn.close()
-
-    return actual_run_id, actual_observed_at, len(result.accepted), len(result.rejected)
+    return _save_batch(db_path, actual_run_id, actual_observed_at, REFRESH_QUERY, raw_items)
 
 
 def format_history_output(rows: list[dict[str, object]], target_date: str) -> str:
@@ -302,45 +306,31 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(format_history_output(rows, target_date=args.history))
         return 0
 
-    if args.refresh_known:
-        try:
-            run_id, observed_at, accepted, rejected = refresh_known(db_path=args.db)
-        except (VoyagerError, ValueError) as exc:
-            print(f"Ошибка обновления известных проектов: {exc}", file=sys.stderr)
-            print("Предыдущие данные в локальной базе не изменены.", file=sys.stderr)
-            return 1
-
-        if accepted == 0 and rejected == 0:
-            print("В локальной базе пока нет известных проектов для обновления.")
-            return 0
-
-        conn = storage.connect(args.db)
-        try:
-            items = storage.fetch_run_items(conn, run_id)
-        finally:
-            conn.close()
-
-        print(format_output(items, observed_at=observed_at, query=REFRESH_QUERY, rejected_count=rejected))
-        return 0
-
     try:
-        run_id, observed_at, _accepted, rejected = run_once(
-            db_path=args.db,
-            query=args.query,
-            limit=args.limit,
-        )
+        if args.refresh_known:
+            result = refresh_known(db_path=args.db)
+            query = REFRESH_QUERY
+            if not result.accepted and not result.rejections:
+                print("В локальной базе пока нет известных проектов для обновления.")
+                return 0
+        else:
+            query = args.query
+            result = run_once(db_path=args.db, query=query, limit=args.limit)
     except (VoyagerError, ValueError) as exc:
-        print(f"Ошибка загрузки: {exc}", file=sys.stderr)
+        print(f"Ошибка загрузки: {sanitize_text(str(exc))}", file=sys.stderr)
         print("Предыдущие данные в локальной базе не изменены.", file=sys.stderr)
         return 1
 
     conn = storage.connect(args.db)
     try:
-        items = storage.fetch_run_items(conn, run_id)
+        items = storage.fetch_run_items(conn, result.run_id)
     finally:
         conn.close()
 
-    print(format_output(items, observed_at=observed_at, query=args.query, rejected_count=rejected))
+    print(format_output(
+        items, observed_at=result.observed_at, query=query,
+        rejected_count=len(result.rejections), rejected_records=result.rejections,
+    ))
     return 0
 
 

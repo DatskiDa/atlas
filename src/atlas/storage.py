@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
-from compass.validation import ValidatedRepository
+from compass.validation import RejectedRecord, ValidatedRepository
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -42,7 +42,8 @@ def save_run(
     observed_at: str,
     query: str,
     records: Iterable[ValidatedRepository],
-    rejected_count: int,
+    rejections: list[RejectedRecord],
+    hidden_ids: Iterable[int] = (),
 ) -> bool:
     """Persist a run, repositories, and snapshots in a single transaction.
 
@@ -63,7 +64,13 @@ def save_run(
             INSERT INTO runs (run_id, observed_at, query, accepted, rejected)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (run_id, observed_at, query, len(records_list), rejected_count),
+            (run_id, observed_at, query, len(records_list), len(rejections)),
+        )
+
+        conn.executemany(
+            "INSERT INTO validation_errors (run_id, record_index, field_name, reason) "
+            "VALUES (?, ?, ?, ?)",
+            [(run_id, r.index, r.field, r.reason) for r in rejections],
         )
 
         for repo in records_list:
@@ -86,6 +93,14 @@ def save_run(
                 (repo.repo_id, run_id, repo.stars, repo.pushed_at, repo.full_name),
             )
 
+        conn.executemany(
+            "INSERT OR IGNORE INTO public_repositories VALUES (?)",
+            [(repo.repo_id,) for repo in records_list],
+        )
+        conn.executemany(
+            "DELETE FROM public_repositories WHERE repo_id = ?",
+            [(repo_id,) for repo_id in hidden_ids],
+        )
     return True
 
 
@@ -221,6 +236,7 @@ def fetch_feed_candidates(
             t.pushed_at,
             fs.first_seen_day
         FROM day_today AS t
+        JOIN public_repositories AS pub ON pub.repo_id = t.repo_id
         JOIN repositories AS r ON r.repo_id = t.repo_id
         JOIN first_seen AS fs ON fs.repo_id = t.repo_id
         LEFT JOIN day_prev AS p ON p.repo_id = t.repo_id

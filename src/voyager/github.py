@@ -11,7 +11,7 @@ import urllib.parse
 import urllib.request
 from typing import Any, Callable, Iterable
 
-DEFAULT_QUERY = "topic:artificial-intelligence archived:false fork:false"
+DEFAULT_QUERY = "topic:artificial-intelligence is:public archived:false fork:false"
 GITHUB_SEARCH_URL = "https://api.github.com/search/repositories"
 GITHUB_REPO_BY_ID_URL = "https://api.github.com/repositories/{repo_id}"
 
