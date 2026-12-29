@@ -141,7 +141,7 @@ class TestStage2DailyHistory(unittest.TestCase):
                     make_raw_repo(20, "org/tool-b-renamed", stars=90),
                 ]
 
-            _run_id, _obs, accepted, rejected = cli.refresh_known(
+            result = cli.refresh_known(
                 db_path=db_path,
                 run_id="day2-refresh",
                 observed_at="2026-12-29T12:00:00Z",
@@ -149,8 +149,8 @@ class TestStage2DailyHistory(unittest.TestCase):
             )
 
             self.assertEqual(seen_ids, [10, 20])
-            self.assertEqual(accepted, 2)
-            self.assertEqual(rejected, 0)
+            self.assertEqual(result.accepted, 2)
+            self.assertEqual(result.rejections, [])
 
             conn = storage.connect(db_path)
             try:
