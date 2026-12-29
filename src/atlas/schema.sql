@@ -56,3 +56,11 @@ CREATE INDEX IF NOT EXISTS idx_security_reports_repo_version
 CREATE TABLE IF NOT EXISTS public_repositories (
     repo_id INTEGER PRIMARY KEY REFERENCES repositories(repo_id)
 );
+
+CREATE TABLE IF NOT EXISTS validation_errors (
+    run_id TEXT NOT NULL REFERENCES runs(run_id),
+    record_index INTEGER NOT NULL CHECK (record_index >= 0),
+    field_name TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    PRIMARY KEY (run_id, record_index)
+);

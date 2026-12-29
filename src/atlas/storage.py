@@ -6,7 +6,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterable
 
-from compass.validation import ValidatedRepository
+from compass.validation import RejectedRecord, ValidatedRepository
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -42,7 +42,7 @@ def save_run(
     observed_at: str,
     query: str,
     records: Iterable[ValidatedRepository],
-    rejected_count: int,
+    rejections: list[RejectedRecord],
     hidden_ids: Iterable[int] = (),
 ) -> bool:
     """Persist a run, repositories, and snapshots in a single transaction.
@@ -64,7 +64,13 @@ def save_run(
             INSERT INTO runs (run_id, observed_at, query, accepted, rejected)
             VALUES (?, ?, ?, ?, ?)
             """,
-            (run_id, observed_at, query, len(records_list), rejected_count),
+            (run_id, observed_at, query, len(records_list), len(rejections)),
+        )
+
+        conn.executemany(
+            "INSERT INTO validation_errors (run_id, record_index, field_name, reason) "
+            "VALUES (?, ?, ?, ?)",
+            [(run_id, r.index, r.field, r.reason) for r in rejections],
         )
 
         for repo in records_list:
