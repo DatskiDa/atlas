@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS snapshots (
     run_id TEXT NOT NULL,
     stars INTEGER NOT NULL,
     pushed_at TEXT,
+    commit_sha TEXT,
     observed_full_name TEXT,
     observed_url TEXT,
     observed_description TEXT,
