@@ -20,7 +20,10 @@ CREATE TABLE IF NOT EXISTS snapshots (
     run_id TEXT NOT NULL,
     stars INTEGER NOT NULL,
     pushed_at TEXT,
+    observed_full_name TEXT,
     PRIMARY KEY (repo_id, run_id),
     FOREIGN KEY (repo_id) REFERENCES repositories(repo_id),
     FOREIGN KEY (run_id) REFERENCES runs(run_id)
 );
+
+CREATE INDEX IF NOT EXISTS idx_runs_observed_at ON runs(observed_at);
