@@ -46,6 +46,11 @@ $env:PYTHONPATH = "src"; python -m atlas --feed 2026-12-29 --category alternativ
 pip install -r requirements.txt
 $env:PYTHONPATH = "src"; python -m atlas --serve --port 8000
 
+# Настроить ежедневный автосбор в Планировщике задач Windows (по умолчанию в 10:00)
+.\scripts\install_daily_task.ps1 -Time "10:00"
+# Отключить автосбор
+.\scripts\install_daily_task.ps1 -Uninstall
+
 # Зафиксировать показ локально для ограничения повторов (без отправки в сеть)
 python -m atlas --publish-feed 2026-12-29
 ```
