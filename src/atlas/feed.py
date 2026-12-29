@@ -15,6 +15,7 @@ class FeedItem:
     """A single repository selected for the daily feed with an explicit reason."""
 
     repo_id: int
+    run_id: str
     full_name: str
     html_url: str
     description: str | None
@@ -74,6 +75,7 @@ def build_daily_feed(
         new_finds.append(
             FeedItem(
                 repo_id=repo_id,
+                run_id=str(c["run_id"]),
                 full_name=str(c["full_name"]),
                 html_url=str(c["html_url"]),
                 description=c["description"] if isinstance(c["description"], str) else None,
@@ -106,6 +108,7 @@ def build_daily_feed(
         growing.append(
             FeedItem(
                 repo_id=repo_id,
+                run_id=str(c["run_id"]),
                 full_name=str(c["full_name"]),
                 html_url=str(c["html_url"]),
                 description=c["description"] if isinstance(c["description"], str) else None,
@@ -121,11 +124,51 @@ def build_daily_feed(
     return DailyFeed(target_date=target_date, new_finds=new_finds, growing=growing)
 
 
+def _published(conn: sqlite3.Connection, day: str) -> DailyFeed | None:
+    rows = storage.fetch_edition(conn, day)
+    if rows is None:
+        return None
+    statuses = security.version_statuses(conn, [(r["repo_id"], r["pushed_at"]) for r in rows])
+    daily = DailyFeed(day, [], [])
+    for row in rows:
+        label, excluded = statuses[row["repo_id"]]
+        if not excluded:
+            item = FeedItem(**dict(row), security_status=label)
+            section = daily.new_finds if item.section == "new" else daily.growing
+            section.append(item)
+    return daily
+
+
+def read_daily_feed(conn: sqlite3.Connection, target_date: str, cooldown_days: int = 7) -> DailyFeed:
+    """Return the saved edition when available, otherwise preview the selection."""
+    return _published(conn, target_date) or build_daily_feed(
+        conn, target_date, cooldown_days=cooldown_days
+    )
+
+
 def publish_daily_feed(
     conn: sqlite3.Connection, target_date: str, cooldown_days: int = 7
 ) -> DailyFeed:
-    """Register a local publication, never a preview, for the cooldown."""
-    daily = build_daily_feed(conn, target_date, cooldown_days=cooldown_days)
-    exposures = [(item.repo_id, item.section) for item in daily.new_finds + daily.growing]
-    storage.record_feed_exposures(conn, feed_date=target_date, entries=exposures)
-    return daily
+    """Atomically publish once per date. A repeated call reads the original edition."""
+    if conn.in_transaction:
+        raise ValueError("Publication requires a connection without a pending transaction")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = _published(conn, target_date)
+        if existing is not None:
+            return existing
+        daily = build_daily_feed(conn, target_date, cooldown_days=cooldown_days)
+        items = daily.new_finds + daily.growing
+        if not items:
+            return daily
+        conn.execute("INSERT INTO feed_editions (feed_date) VALUES (?)", (target_date,))
+        conn.executemany(
+            """
+            INSERT INTO feed_items
+                (feed_date, position, repo_id, run_id, section, stars_delta, selection_reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            [(target_date, pos, i.repo_id, i.run_id, i.section, i.stars_delta, i.selection_reason)
+             for pos, i in enumerate(items)],
+        )
+        return daily

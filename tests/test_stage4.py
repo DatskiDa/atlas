@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import sqlite3
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from atlas import cli, feed, storage
+from atlas import cli, feed, security, storage
 
 
 def make_raw_repo(
@@ -35,6 +36,62 @@ def make_raw_repo(
 
 
 class TestStage4FeedSelection(unittest.TestCase):
+    def test_publication_pins_snapshots_and_rechecks_visibility_and_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            day = "2026-01-01"
+            items = [make_raw_repo(i, f"org/tool-{i}", i) for i in (1, 2, 3)]
+            cli.run_once(path, observed_at=day + "T08:00:00Z", fetcher=lambda *_: items)
+            conn = storage.connect(path)
+            try:
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(cli.main(["--db", str(path), "--publish-feed", day]), 0)
+                first = feed.read_daily_feed(conn, day)
+                self.assertEqual([i.repo_id for i in first.new_finds], [3, 2, 1])
+                cli.run_once(path, observed_at=day + "T16:00:00Z",
+                             fetcher=lambda *_: [make_raw_repo(1, "org/renamed", 999)])
+                self.assertEqual(feed.publish_daily_feed(conn, day), first)
+                self.assertEqual(feed.read_daily_feed(conn, day), first)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM feed_items").fetchone()[0], 3)
+                with conn:
+                    conn.execute("DELETE FROM public_repositories WHERE repo_id = 2")
+                security.save_security_report(conn, security.SecurityReport(
+                    "scan", 3, str(items[2]["pushed_at"]), "dependencies",
+                    "2026-01-02T10:00:00Z", "manifest", "critical", "finding",
+                ))
+                self.assertEqual(feed.read_daily_feed(conn, day).new_finds, [first.new_finds[2]])
+                with conn:
+                    conn.execute("DELETE FROM public_repositories")
+                self.assertEqual(feed.publish_daily_feed(conn, day).new_finds, [])
+            finally:
+                conn.close()
+
+    def test_failed_publication_rolls_back_all_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            cli.run_once(path, observed_at="2026-01-01T10:00:00Z", fetcher=lambda *_: [
+                make_raw_repo(1, "org/a", 10), make_raw_repo(2, "org/b", 5)
+            ])
+            conn = storage.connect(path)
+            try:
+                conn.execute("""
+                    CREATE TEMP TRIGGER stop_publish BEFORE INSERT ON feed_items
+                    WHEN NEW.position = 1 BEGIN SELECT RAISE(ABORT, 'interrupted'); END
+                """)
+                with self.assertRaises(sqlite3.IntegrityError):
+                    feed.publish_daily_feed(conn, "2026-01-01")
+                self.assertIsNone(storage.fetch_edition(conn, "2026-01-01"))
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM feed_items").fetchone()[0], 0)
+            finally:
+                conn.close()
+
+    def test_empty_preview_does_not_lock_publication(self) -> None:
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        storage.init_db(conn)
+        feed.publish_daily_feed(conn, "2026-01-01")
+        self.assertIsNone(storage.fetch_edition(conn, "2026-01-01"))
+
     def test_security_queries_are_batched(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "atlas.db"
@@ -61,7 +118,7 @@ class TestStage4FeedSelection(unittest.TestCase):
                 self.assertEqual(cli.main(["--db", str(path), "--feed", "2026-01-01"]), 0)
             conn = storage.connect(path)
             try:
-                self.assertEqual(conn.execute("SELECT COUNT(*) FROM feed_exposures").fetchone()[0], 0)
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM feed_editions").fetchone()[0], 0)
                 self.assertEqual([i.repo_id for i in feed.build_daily_feed(conn, "2026-01-02").growing], [1])
             finally:
                 conn.close()

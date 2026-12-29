@@ -209,7 +209,7 @@ def format_feed_output(daily_feed: feed.DailyFeed) -> str:
             lines.append(f"{idx}. {sanitize_text(item.full_name)}  [stars: {item.stars}]")
             lines.append(f"   {sanitize_text(item.description)}")
             lines.append(f"   Почему в ленте: {sanitize_text(item.selection_reason)}")
-            lines.append(f"   Проверка: {item.security_status} | {sanitize_text(item.html_url)}")
+            lines.append(f"   Проверка: {sanitize_text(item.security_status)} | {sanitize_text(item.html_url)}")
 
     lines.append("")
     lines.append("## Растущие проекты")
@@ -223,7 +223,7 @@ def format_feed_output(daily_feed: feed.DailyFeed) -> str:
             )
             lines.append(f"   {sanitize_text(item.description)}")
             lines.append(f"   Почему в ленте: {sanitize_text(item.selection_reason)}")
-            lines.append(f"   Проверка: {item.security_status} | {sanitize_text(item.html_url)}")
+            lines.append(f"   Проверка: {sanitize_text(item.security_status)} | {sanitize_text(item.html_url)}")
 
     return "\n".join(lines)
 
@@ -296,7 +296,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         conn = storage.connect(args.db)
         try:
             storage.init_db(conn)
-            action = feed.publish_daily_feed if args.publish_feed else feed.build_daily_feed
+            action = feed.publish_daily_feed if args.publish_feed else feed.read_daily_feed
             daily_feed = action(conn, day, cooldown_days=args.cooldown_days)
         finally:
             conn.close()
