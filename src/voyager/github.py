@@ -153,6 +153,8 @@ def search_repositories(
     query: str = DEFAULT_QUERY,
     limit: int = 10,
     timeout: float = 15.0,
+    sort: str | None = None,
+    order: str = "desc",
 ) -> list[dict[str, Any]]:
     """Fetch public repositories from GitHub REST Search API.
 
@@ -160,8 +162,16 @@ def search_repositories(
     """
     if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 10:
         raise ValueError("limit must be an integer between 1 and 10")
+    if sort is not None and sort not in {"stars", "forks", "help-wanted-issues", "updated"}:
+        raise ValueError("sort must be one of: stars, forks, help-wanted-issues, updated")
+    if order not in {"asc", "desc"}:
+        raise ValueError("order must be 'asc' or 'desc'")
 
-    params = urllib.parse.urlencode({"q": query, "per_page": limit})
+    query_params: dict[str, object] = {"q": query, "per_page": limit}
+    if sort is not None:
+        query_params["sort"] = sort
+        query_params["order"] = order
+    params = urllib.parse.urlencode(query_params)
     url = f"{GITHUB_SEARCH_URL}?{params}"
     payload = _get_json(url, timeout=timeout)
 

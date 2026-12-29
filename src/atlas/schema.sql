@@ -7,6 +7,16 @@ CREATE TABLE IF NOT EXISTS repositories (
     description TEXT
 );
 
+CREATE TABLE IF NOT EXISTS repository_metadata (
+    repo_id INTEGER PRIMARY KEY REFERENCES repositories(repo_id),
+    language TEXT,
+    topics TEXT,
+    created_at TEXT,
+    license_spdx TEXT,
+    category TEXT,
+    discovery_profile TEXT
+);
+
 CREATE TABLE IF NOT EXISTS runs (
     run_id TEXT PRIMARY KEY,
     observed_at TEXT NOT NULL,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Iterable
@@ -54,6 +55,7 @@ def save_run(
     hidden_ids: Iterable[int] = (),
     failures: Iterable[FetchFailure] = (),
     report: SecurityReport | None = None,
+    discovery_meta: dict[int, tuple[str, str]] | None = None,
 ) -> bool:
     """Persist a run, repositories, and snapshots in a single transaction.
 
@@ -89,6 +91,12 @@ def save_run(
             [(run_id, f.repo_id, f.attempted, f.status, f.reason) for f in failures],
         )
         for repo in records_list:
+            category, profile_name = (
+                discovery_meta.get(repo.repo_id, (None, None))
+                if discovery_meta
+                else (None, None)
+            )
+            topics_json = json.dumps(list(repo.topics), ensure_ascii=False) if repo.topics else None
             conn.execute(
                 """
                 INSERT INTO repositories (repo_id, full_name, html_url, description)
@@ -100,6 +108,41 @@ def save_run(
                 """,
                 (repo.repo_id, repo.full_name, repo.html_url, repo.description),
             )
+            if any(
+                val is not None
+                for val in (
+                    repo.language,
+                    topics_json,
+                    repo.created_at,
+                    repo.license_spdx,
+                    category,
+                    profile_name,
+                )
+            ):
+                conn.execute(
+                    """
+                    INSERT INTO repository_metadata (
+                        repo_id, language, topics, created_at, license_spdx, category, discovery_profile
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(repo_id) DO UPDATE SET
+                        language = COALESCE(excluded.language, repository_metadata.language),
+                        topics = COALESCE(excluded.topics, repository_metadata.topics),
+                        created_at = COALESCE(excluded.created_at, repository_metadata.created_at),
+                        license_spdx = COALESCE(excluded.license_spdx, repository_metadata.license_spdx),
+                        category = COALESCE(excluded.category, repository_metadata.category),
+                        discovery_profile = COALESCE(excluded.discovery_profile, repository_metadata.discovery_profile)
+                    """,
+                    (
+                        repo.repo_id,
+                        repo.language,
+                        topics_json,
+                        repo.created_at,
+                        repo.license_spdx,
+                        category,
+                        profile_name,
+                    ),
+                )
             conn.execute(
                 """
                 INSERT INTO snapshots (repo_id, run_id, stars, pushed_at, observed_full_name,
@@ -285,11 +328,18 @@ def fetch_run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, obj
             s.observed_full_name AS full_name,
             s.observed_url AS html_url,
             s.observed_description AS description,
+            m.language,
+            m.topics,
+            m.created_at,
+            m.license_spdx,
+            m.category,
+            m.discovery_profile,
             s.stars,
             s.pushed_at, s.commit_sha,
             u.observed_at
         FROM snapshots AS s
         JOIN repositories AS r ON r.repo_id = s.repo_id
+        LEFT JOIN repository_metadata AS m ON m.repo_id = r.repo_id
         JOIN runs AS u ON u.run_id = s.run_id
         WHERE s.run_id = ?
         ORDER BY s.stars DESC, r.repo_id ASC

@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
 
-from atlas import dependencies, feed, releases, security, storage
+from atlas import dependencies, discovery, feed, releases, security, storage
 from compass.validation import RejectedRecord, validate_batch
 from voyager.github import (
     DEFAULT_QUERY,
@@ -228,6 +228,49 @@ def format_feed_output(daily_feed: feed.DailyFeed) -> str:
     return "\n".join(lines)
 
 
+def format_discovery_output(
+    items: list[dict[str, object]],
+    result: discovery.DiscoveryResult,
+) -> str:
+    """Format terminal output for a multi-profile Discovery Engine run."""
+    profiles_label = ", ".join(result.completed_profiles) if result.completed_profiles else "нет"
+    lines = [
+        "Atlas · Discovery Engine (обнаружение публичных проектов GitHub)",
+        f"Профили: {profiles_label}",
+        f"Время наблюдения (UTC): {result.observed_at}",
+        (
+            f"Сохранено: {result.accepted} "
+            f"(новых: {result.newly_discovered}, обновлено: {result.updated_existing}) | "
+            f"Отклонено Compass: {len(result.rejections)}"
+        ),
+        "",
+    ]
+
+    if not items:
+        lines.append("Подходящих репозиториев не найдено.")
+    else:
+        for idx, item in enumerate(items, start=1):
+            full_name = sanitize_text(str(item["full_name"]))
+            description = sanitize_text(item["description"] if item["description"] is not None else None)
+            stars = item["stars"]
+            lang = sanitize_text(str(item["language"])) if item.get("language") else "—"
+            profile_tag = sanitize_text(str(item["discovery_profile"])) if item.get("discovery_profile") else "—"
+            url = sanitize_text(str(item["html_url"]))
+            lines.append(
+                f"{idx}. {full_name}  [id: {item.get('repo_id', '—')} | stars: {stars} | lang: {lang} | profile: {profile_tag}]"
+            )
+            lines.append(f"   {description}")
+            lines.append(f"   {url}")
+
+    if result.rejections:
+        lines.append("")
+        lines.append("Причины отклонения Compass:")
+        for rec in result.rejections:
+            lines.append(f"- запись #{rec.index} [{rec.field}]: {rec.reason}")
+
+    return "\n".join(lines)
+
+
 def check_project(db_path: str, repo_id: int, filename: str, asset_path: Path | None = None) -> int:
     """Check one public project's dependency manifest or a specific release asset."""
     conn = storage.connect(db_path)
@@ -307,6 +350,23 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Сверить локальный файл последнего релиза с GitHub и проверить через AMSI.")
     parser.add_argument("--file", type=Path, help="Путь к локальному файлу релиза.")
     modes.add_argument(
+        "--discover",
+        action="store_true",
+        help="Запустить Discovery Engine по профилям поиска (новые и растущие проекты).",
+    )
+    parser.add_argument(
+        "--profile",
+        action="append",
+        choices=discovery.PROFILE_NAMES,
+        help="Ограничить --discover выбранным профилем (можно указать несколько раз).",
+    )
+    parser.add_argument(
+        "--per-profile",
+        type=int,
+        default=10,
+        help="Максимум репозиториев на один профиль при --discover (от 1 до 10).",
+    )
+    modes.add_argument(
         "--refresh-known",
         action="store_true",
         help="Обновить снимки для всех уже известных repo_id из локальной базы.",
@@ -343,10 +403,46 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--manifest требует --check-dependencies")
     if (args.check_release is None) != (args.file is None):
         parser.error("--check-release и --file используются вместе")
+    if args.profile and not args.discover:
+        parser.error("--profile требует --discover")
     if args.check_release is not None:
         return check_project(args.db, args.check_release, args.file.name, args.file)
     if args.check_dependencies is not None:
         return check_project(args.db, args.check_dependencies, args.manifest or "requirements.txt")
+
+    if args.discover:
+        try:
+            selected_profiles = discovery.resolve_profiles(args.profile, per_profile=args.per_profile)
+            disc_result = discovery.discover_repositories(db_path=args.db, profiles=selected_profiles)
+        except (VoyagerError, ValueError) as exc:
+            print(f"Ошибка Discovery Engine: {sanitize_text(str(exc))}", file=sys.stderr)
+            print("Предыдущие данные в локальной базе не изменены.", file=sys.stderr)
+            return 1
+
+        if disc_result.completed_profiles:
+            conn = storage.connect(args.db)
+            try:
+                items = storage.fetch_run_items(conn, disc_result.run_id)
+            finally:
+                conn.close()
+            print(format_discovery_output(items, disc_result))
+
+        skipped = 0
+        for pf in disc_result.failed_profiles:
+            if pf.attempted:
+                print(
+                    f"Discovery · профиль {pf.profile}: {sanitize_text(pf.reason)}",
+                    file=sys.stderr,
+                )
+            else:
+                skipped += 1
+        if skipped:
+            print(f"Без запроса осталось профилей: {skipped}", file=sys.stderr)
+
+        if not disc_result.completed_profiles:
+            print("Предыдущие данные в локальной базе не изменены.", file=sys.stderr)
+            return 1
+        return 2 if disc_result.failed_profiles else 0
 
     day = args.publish_feed or args.feed
     if day is not None:

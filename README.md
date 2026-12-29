@@ -28,6 +28,10 @@ python -m unittest discover -s tests -v
 # Собрать до 10 публичных ИИ-репозиториев в data/atlas.db
 $env:PYTHONPATH = "src"; python -m atlas --limit 10
 
+# Запустить Discovery Engine по профилям (ai-fresh, ai-rising, python-tools)
+$env:PYTHONPATH = "src"; python -m atlas --discover
+$env:PYTHONPATH = "src"; python -m atlas --discover --profile ai-fresh --per-profile 5
+
 # Обновить снимки для уже известных repo_id
 $env:PYTHONPATH = "src"; python -m atlas --refresh-known
 
@@ -51,7 +55,7 @@ python -m atlas --publish-feed 2026-12-29
 | [src/compass](src/compass/) | Проверка входных записей по контракту, нормализация UTC, дедупликация |
 | [src/atlas](src/atlas/) | Хранение в SQLite, суточная история в SQL, отбор ленты, статическая проверка зависимостей и CLI |
 | [contracts](contracts/) | Правила входных полей и типов |
-| [tests](tests/) | 21 автономный тест на синтетических данных |
+| [tests](tests/) | 69 автономных тестов на синтетических данных |
 
 Подробный путь одной записи и схема таблиц описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
 

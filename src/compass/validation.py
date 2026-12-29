@@ -19,6 +19,10 @@ class ValidatedRepository:
     stars: int
     pushed_at: str | None
     commit_sha: str | None = None
+    language: str | None = None
+    topics: tuple[str, ...] = ()
+    created_at: str | None = None
+    license_spdx: str | None = None
 
 
 @dataclass(frozen=True)
@@ -106,6 +110,40 @@ def validate_record(raw: Any) -> tuple[ValidatedRepository | None, tuple[str, st
     if pushed_error is not None:
         return None, ("pushed_at", pushed_error)
 
+    created_at, created_error = _normalize_utc_timestamp(raw.get("created_at"))
+    if created_error is not None:
+        return None, ("created_at", created_error)
+
+    raw_language = raw.get("language")
+    if raw_language is not None and not isinstance(raw_language, str):
+        return None, ("language", "must be a string or null")
+    language = raw_language.strip() if isinstance(raw_language, str) and raw_language.strip() else None
+
+    raw_topics = raw.get("topics")
+    topics: list[str] = []
+    if raw_topics is not None:
+        if not isinstance(raw_topics, list) or not all(isinstance(t, str) for t in raw_topics):
+            return None, ("topics", "must be a list of strings or null")
+        seen_topics: set[str] = set()
+        for topic in raw_topics:
+            normalized = topic.strip().lower()
+            if normalized and normalized not in seen_topics:
+                seen_topics.add(normalized)
+                topics.append(normalized)
+            if len(topics) >= 20:
+                break
+
+    raw_license = raw.get("license")
+    license_spdx: str | None = None
+    if raw_license is not None:
+        if not isinstance(raw_license, dict):
+            return None, ("license", "must be a JSON object or null")
+        spdx = raw_license.get("spdx_id")
+        if spdx is not None and not isinstance(spdx, str):
+            return None, ("license", "spdx_id must be a string or null")
+        if isinstance(spdx, str) and spdx.strip() and spdx.strip().upper() != "NOASSERTION":
+            license_spdx = spdx.strip()
+
     return (
         ValidatedRepository(
             repo_id=repo_id,
@@ -115,6 +153,10 @@ def validate_record(raw: Any) -> tuple[ValidatedRepository | None, tuple[str, st
             stars=stars,
             pushed_at=pushed_at,
             commit_sha=sha,
+            language=language,
+            topics=tuple(topics),
+            created_at=created_at,
+            license_spdx=license_spdx,
         ),
         None,
     )
