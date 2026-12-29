@@ -51,6 +51,23 @@ def _make_http_error(code: int, reason: str, headers: dict[str, str] | None = No
 
 
 class TestVoyagerReliability(unittest.TestCase):
+    def test_forbidden_with_remaining_quota_is_not_a_rate_limit(self) -> None:
+        err = _make_http_error(403, "Forbidden", {"X-RateLimit-Remaining": "42"})
+        with mock.patch("urllib.request.urlopen", side_effect=err) as request:
+            with self.assertRaises(github.VoyagerHTTPError) as caught:
+                github._get_json(github.GITHUB_SEARCH_URL)
+        self.assertEqual(caught.exception.status, 403)
+        request.assert_called_once()
+
+    def test_secondary_limit_in_response_message(self) -> None:
+        err = urllib.error.HTTPError(
+            github.GITHUB_SEARCH_URL, 403, "Forbidden", Message(),
+            io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(github.VoyagerRateLimitError):
+                github._get_json(github.GITHUB_SEARCH_URL)
+
     def test_distinguishes_timeout_error_after_retries(self) -> None:
         sleeps: list[float] = []
         with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):

@@ -20,6 +20,14 @@ class VoyagerError(Exception):
     """Raised when Voyager cannot fetch or parse data from an external source."""
 
 
+class VoyagerHTTPError(VoyagerError):
+    """An HTTP failure other than a rate limit."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        super().__init__(f"GitHub API вернул HTTP {status}.")
+
+
 class VoyagerTimeoutError(VoyagerError):
     """Raised when a request to an external source times out."""
 
@@ -58,8 +66,14 @@ def _is_rate_limit_403(exc: urllib.error.HTTPError) -> bool:
             return True
         if headers.get("Retry-After") is not None:
             return True
-    reason_lower = str(getattr(exc, "reason", "")).lower()
-    return "rate limit" in reason_lower or "forbidden" in reason_lower
+    if "rate limit" in str(exc.reason).lower():
+        return True
+    # A secondary limit can be reported in the JSON message alone.
+    try:
+        payload = json.loads(exc.read(8192))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and "rate limit" in str(payload.get("message", "")).lower()
 
 
 def _build_headers() -> dict[str, str]:
@@ -101,7 +115,7 @@ def _get_json(
             if 500 <= exc.code < 600 and attempt < attempts - 1:
                 sleeper(backoff_seconds * (2 ** attempt))
                 continue
-            raise VoyagerError(f"GitHub API вернул HTTP {exc.code}: {exc.reason}") from exc
+            raise VoyagerHTTPError(exc.code) from exc
         except (TimeoutError, socket.timeout) as exc:
             if attempt < attempts - 1:
                 sleeper(backoff_seconds * (2 ** attempt))
