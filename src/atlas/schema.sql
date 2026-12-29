@@ -37,3 +37,18 @@ CREATE TABLE IF NOT EXISTS feed_exposures (
 );
 
 CREATE INDEX IF NOT EXISTS idx_feed_exposures_date ON feed_exposures(feed_date);
+
+CREATE TABLE IF NOT EXISTS security_reports (
+    report_id TEXT PRIMARY KEY,
+    repo_id INTEGER NOT NULL,
+    version_ref TEXT NOT NULL,
+    check_kind TEXT NOT NULL,
+    checked_at TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    status TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    FOREIGN KEY (repo_id) REFERENCES repositories(repo_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_security_reports_repo_version
+    ON security_reports(repo_id, version_ref);
