@@ -370,6 +370,22 @@ def build_parser() -> argparse.ArgumentParser:
                        help="Сверить локальный файл последнего релиза с GitHub и проверить через AMSI.")
     parser.add_argument("--file", type=Path, help="Путь к локальному файлу релиза.")
     modes.add_argument(
+        "--serve",
+        action="store_true",
+        help="Запустить локальный веб-интерфейс Atlas (FastAPI + Uvicorn, только чтение SQLite).",
+    )
+    parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Хост для --serve (по умолчанию 127.0.0.1).",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8000,
+        help="Порт для --serve (по умолчанию 8000).",
+    )
+    modes.add_argument(
         "--discover",
         action="store_true",
         help="Запустить Discovery Engine по профилям поиска (новые и растущие проекты).",
@@ -443,6 +459,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         return check_project(args.db, args.check_release, args.file.name, args.file)
     if args.check_dependencies is not None:
         return check_project(args.db, args.check_dependencies, args.manifest or "requirements.txt")
+
+    if args.serve:
+        try:
+            import uvicorn
+            from atlas.web import create_app
+        except ImportError as exc:
+            print(
+                "Для --serve установите зависимости: pip install -r requirements.txt",
+                file=sys.stderr,
+            )
+            print(f"Подробности: {exc}", file=sys.stderr)
+            return 1
+        app = create_app(db_path=args.db)
+        uvicorn.run(app, host=args.host, port=args.port)
+        return 0
 
     if args.discover:
         try:

@@ -45,6 +45,7 @@ class FeedItem:
     license_spdx: str | None = None
     created_at: str | None = None
     topics: tuple[str, ...] = ()
+    description_ru: str | None = None
 
 
 @dataclass(frozen=True)
@@ -114,6 +115,7 @@ def build_daily_feed(
                 license_spdx=c["license_spdx"] if isinstance(c.get("license_spdx"), str) else None,
                 created_at=c["created_at"] if isinstance(c.get("created_at"), str) else None,
                 topics=_parse_topics(c.get("topics")),
+                description_ru=c["description_ru"] if isinstance(c.get("description_ru"), str) else None,
             )
         )
 
@@ -153,6 +155,7 @@ def build_daily_feed(
                 license_spdx=c["license_spdx"] if isinstance(c.get("license_spdx"), str) else None,
                 created_at=c["created_at"] if isinstance(c.get("created_at"), str) else None,
                 topics=_parse_topics(c.get("topics")),
+                description_ru=c["description_ru"] if isinstance(c.get("description_ru"), str) else None,
             )
         )
 

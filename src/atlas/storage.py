@@ -42,6 +42,12 @@ def init_db(conn: sqlite3.Connection) -> None:
                 UPDATE snapshots SET observed_url = 'https://github.com/' || observed_full_name
                 WHERE observed_full_name IS NOT NULL
             """)
+        meta_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(repository_metadata)").fetchall()
+        }
+        if "description_ru" not in meta_columns:
+            conn.execute("ALTER TABLE repository_metadata ADD COLUMN description_ru TEXT")
     conn.execute("PRAGMA foreign_keys = ON;")
 
 
@@ -272,7 +278,8 @@ def fetch_feed_candidates(
             m.category,
             m.license_spdx,
             m.created_at,
-            m.topics
+            m.topics,
+            m.description_ru
         FROM day_today AS t
         JOIN public_repositories AS pub ON pub.repo_id = t.repo_id
         JOIN repositories AS r ON r.repo_id = t.repo_id
@@ -316,7 +323,7 @@ def fetch_edition(conn: sqlite3.Connection, day: str) -> list[sqlite3.Row] | Non
         SELECT i.repo_id, i.run_id, i.section, i.stars_delta, i.selection_reason,
                s.observed_full_name AS full_name, s.observed_url AS html_url,
                s.observed_description AS description, s.stars, s.pushed_at, s.commit_sha,
-               m.language, m.category, m.license_spdx, m.created_at, m.topics
+               m.language, m.category, m.license_spdx, m.created_at, m.topics, m.description_ru
         FROM feed_items AS i
         JOIN snapshots AS s USING (repo_id, run_id)
         JOIN public_repositories USING (repo_id)
@@ -355,3 +362,229 @@ def fetch_run_items(conn: sqlite3.Connection, run_id: str) -> list[dict[str, obj
         (run_id,),
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def list_available_dates(conn: sqlite3.Connection) -> list[str]:
+    """Return distinct UTC observation dates present in SQLite, newest first."""
+    rows = conn.execute(
+        "SELECT DISTINCT obs_day FROM daily_snapshots ORDER BY obs_day DESC"
+    ).fetchall()
+    return [str(row["obs_day"]) for row in rows]
+
+
+def fetch_catalog(
+    conn: sqlite3.Connection,
+    *,
+    query: str | None = None,
+    category: str | None = None,
+    language: str | None = None,
+) -> list[dict[str, object]]:
+    """Return public repositories with their latest snapshot and metadata for the web catalog."""
+    rows = conn.execute(
+        """
+        WITH latest_day AS (
+            SELECT repo_id, MAX(obs_day) AS last_day, MIN(obs_day) AS first_seen_day
+            FROM daily_snapshots
+            GROUP BY repo_id
+        )
+        SELECT
+            r.repo_id,
+            s.observed_full_name AS full_name,
+            s.observed_url AS html_url,
+            s.observed_description AS description,
+            s.stars,
+            s.pushed_at,
+            s.commit_sha,
+            ld.last_day,
+            ld.first_seen_day,
+            m.language,
+            m.topics,
+            m.created_at,
+            m.license_spdx,
+            m.category,
+            m.discovery_profile,
+            m.description_ru
+        FROM latest_day AS ld
+        JOIN daily_snapshots AS s
+            ON s.repo_id = ld.repo_id AND s.obs_day = ld.last_day
+        JOIN public_repositories AS pub ON pub.repo_id = ld.repo_id
+        JOIN repositories AS r ON r.repo_id = ld.repo_id
+        LEFT JOIN repository_metadata AS m ON m.repo_id = ld.repo_id
+        WHERE s.observed_url IS NOT NULL AND s.observed_full_name IS NOT NULL
+        ORDER BY s.stars DESC, r.repo_id ASC
+        """
+    ).fetchall()
+
+    q_norm = query.strip().lower() if query and query.strip() else None
+    cat_norm = category.strip().lower() if category and category.strip() else None
+    lang_norm = language.strip().lower() if language and language.strip() else None
+
+    result: list[dict[str, object]] = []
+    for row in rows:
+        item = dict(row)
+        if cat_norm and str(item.get("category") or "").lower() != cat_norm:
+            continue
+        if lang_norm and str(item.get("language") or "").lower() != lang_norm:
+            continue
+        if q_norm:
+            haystack = " ".join(
+                str(item.get(k) or "")
+                for k in ("full_name", "description", "topics", "language", "category")
+            ).lower()
+            if q_norm not in haystack:
+                continue
+        result.append(item)
+    return result
+
+
+def fetch_project_detail(conn: sqlite3.Connection, repo_id: int) -> dict[str, object] | None:
+    """Return full read-only detail, daily star history, and security reports for a public repo."""
+    latest = conn.execute(
+        """
+        WITH latest_day AS (
+            SELECT repo_id, MAX(obs_day) AS last_day, MIN(obs_day) AS first_seen_day
+            FROM daily_snapshots
+            WHERE repo_id = ?
+            GROUP BY repo_id
+        )
+        SELECT
+            r.repo_id,
+            s.observed_full_name AS full_name,
+            s.observed_url AS html_url,
+            s.observed_description AS description,
+            s.stars,
+            s.pushed_at,
+            s.commit_sha,
+            ld.last_day,
+            ld.first_seen_day,
+            m.language,
+            m.topics,
+            m.created_at,
+            m.license_spdx,
+            m.category,
+            m.discovery_profile,
+            m.description_ru
+        FROM latest_day AS ld
+        JOIN daily_snapshots AS s
+            ON s.repo_id = ld.repo_id AND s.obs_day = ld.last_day
+        JOIN public_repositories AS pub ON pub.repo_id = ld.repo_id
+        JOIN repositories AS r ON r.repo_id = ld.repo_id
+        LEFT JOIN repository_metadata AS m ON m.repo_id = ld.repo_id
+        """,
+        (repo_id,),
+    ).fetchone()
+    if latest is None:
+        return None
+
+    history_rows = conn.execute(
+        """
+        SELECT obs_day, stars, pushed_at, observed_full_name
+        FROM daily_snapshots
+        WHERE repo_id = ?
+        ORDER BY obs_day ASC
+        """,
+        (repo_id,),
+    ).fetchall()
+
+    report_rows = conn.execute(
+        """
+        SELECT report_id, version_ref, check_kind, checked_at, scope, status, summary
+        FROM security_reports
+        WHERE repo_id = ?
+        ORDER BY checked_at DESC
+        """,
+        (repo_id,),
+    ).fetchall()
+
+    detail = dict(latest)
+    detail["history"] = [dict(r) for r in history_rows]
+    detail["security_reports"] = [dict(r) for r in report_rows]
+    return detail
+
+
+def save_description_translation(
+    conn: sqlite3.Connection,
+    repo_id: int,
+    description_ru: str,
+) -> None:
+    """Cache a Russian translation of a repository description in repository_metadata."""
+    with conn:
+        conn.execute(
+            """
+            INSERT INTO repository_metadata (repo_id, description_ru)
+            VALUES (?, ?)
+            ON CONFLICT(repo_id) DO UPDATE SET
+                description_ru = excluded.description_ru
+            """,
+            (repo_id, description_ru),
+        )
+
+
+def fetch_system_status(conn: sqlite3.Connection) -> dict[str, object]:
+    """Return read-only operational telemetry for the Atlas SQLite database."""
+    repos_count = conn.execute("SELECT COUNT(*) FROM repositories").fetchone()[0]
+    public_count = conn.execute("SELECT COUNT(*) FROM public_repositories").fetchone()[0]
+    snapshots_count = conn.execute("SELECT COUNT(*) FROM snapshots").fetchone()[0]
+    runs_count = conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0]
+    reports_count = conn.execute("SELECT COUNT(*) FROM security_reports").fetchone()[0]
+    latest_obs = conn.execute("SELECT MAX(observed_at) FROM runs").fetchone()[0]
+
+    recent_runs = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT run_id, observed_at, query, accepted, rejected
+            FROM runs
+            ORDER BY observed_at DESC, run_id DESC
+            LIMIT 15
+            """
+        ).fetchall()
+    ]
+
+    ingestion_errs = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT u.observed_at, e.run_id, e.repo_id, e.attempted, e.http_status, e.reason
+            FROM ingestion_errors AS e
+            JOIN runs AS u USING (run_id)
+            ORDER BY u.observed_at DESC, e.repo_id ASC
+            LIMIT 15
+            """
+        ).fetchall()
+    ]
+
+    validation_errs = [
+        dict(r)
+        for r in conn.execute(
+            """
+            SELECT u.observed_at, v.run_id, v.record_index, v.field_name, v.reason
+            FROM validation_errors AS v
+            JOIN runs AS u USING (run_id)
+            ORDER BY u.observed_at DESC, v.record_index ASC
+            LIMIT 15
+            """
+        ).fetchall()
+    ]
+
+    sec_breakdown = {
+        str(r["status"]): int(r["cnt"])
+        for r in conn.execute(
+            "SELECT status, COUNT(*) AS cnt FROM security_reports GROUP BY status"
+        ).fetchall()
+    }
+
+    return {
+        "totals": {
+            "repositories": int(repos_count),
+            "public_repositories": int(public_count),
+            "snapshots": int(snapshots_count),
+            "runs": int(runs_count),
+            "security_reports": int(reports_count),
+            "latest_observed_at": latest_obs,
+        },
+        "security_breakdown": sec_breakdown,
+        "recent_runs": recent_runs,
+        "recent_ingestion_errors": ingestion_errs,
+        "recent_validation_errors": validation_errs,
+    }

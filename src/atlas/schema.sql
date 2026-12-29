@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS repository_metadata (
     created_at TEXT,
     license_spdx TEXT,
     category TEXT,
-    discovery_profile TEXT
+    discovery_profile TEXT,
+    description_ru TEXT
 );
 
 CREATE TABLE IF NOT EXISTS runs (
