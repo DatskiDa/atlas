@@ -209,7 +209,7 @@ def format_feed_output(daily_feed: feed.DailyFeed) -> str:
             lines.append(f"{idx}. {sanitize_text(item.full_name)}  [stars: {item.stars}]")
             lines.append(f"   {sanitize_text(item.description)}")
             lines.append(f"   Почему в ленте: {sanitize_text(item.selection_reason)}")
-            lines.append(f"   Проверка: {item.security_status} | {sanitize_text(item.html_url)}")
+            lines.append(f"   Проверка: {sanitize_text(item.security_status)} | {sanitize_text(item.html_url)}")
 
     lines.append("")
     lines.append("## Растущие проекты")
@@ -223,7 +223,7 @@ def format_feed_output(daily_feed: feed.DailyFeed) -> str:
             )
             lines.append(f"   {sanitize_text(item.description)}")
             lines.append(f"   Почему в ленте: {sanitize_text(item.selection_reason)}")
-            lines.append(f"   Проверка: {item.security_status} | {sanitize_text(item.html_url)}")
+            lines.append(f"   Проверка: {sanitize_text(item.security_status)} | {sanitize_text(item.html_url)}")
 
     return "\n".join(lines)
 
@@ -249,20 +249,26 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(DEFAULT_DB_PATH),
         help="Путь к файлу SQLite (по умолчанию data/atlas.db).",
     )
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--refresh-known",
         action="store_true",
         help="Обновить снимки для всех уже известных repo_id из локальной базы.",
     )
-    parser.add_argument(
+    modes.add_argument(
         "--history",
         metavar="YYYY-MM-DD",
         help="Показать суточную историю звёзд за указанный календарный день UTC.",
     )
-    parser.add_argument(
+    modes.add_argument(
         "--feed",
         metavar="YYYY-MM-DD",
         help="Собрать дневную ленту (новые находки и растущие проекты) за день UTC.",
+    )
+    modes.add_argument(
+        "--publish-feed",
+        metavar="YYYY-MM-DD",
+        help="Зафиксировать дневную подборку в локальной базе для ограничения повторов.",
     )
     parser.add_argument(
         "--cooldown-days",
@@ -277,22 +283,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.feed:
+    day = args.publish_feed or args.feed
+    if day is not None:
         try:
-            datetime.strptime(args.feed, "%Y-%m-%d")
+            parsed = datetime.strptime(day, "%Y-%m-%d")
+            if parsed.date().isoformat() != day or args.cooldown_days < 0:
+                raise ValueError
         except ValueError:
-            print("Ошибка: дата для --feed должна быть в формате YYYY-MM-DD.", file=sys.stderr)
+            print("Укажите дату YYYY-MM-DD и неотрицательное число дней.", file=sys.stderr)
             return 1
 
         conn = storage.connect(args.db)
         try:
             storage.init_db(conn)
-            daily_feed = feed.build_daily_feed(
-                conn,
-                target_date=args.feed,
-                cooldown_days=args.cooldown_days,
-                record_exposure=True,
-            )
+            action = feed.publish_daily_feed if args.publish_feed else feed.read_daily_feed
+            daily_feed = action(conn, day, cooldown_days=args.cooldown_days)
         finally:
             conn.close()
 
