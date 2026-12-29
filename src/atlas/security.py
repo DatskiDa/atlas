@@ -128,19 +128,33 @@ def get_version_security_status(
 
     A new unverified version_ref never inherits reports from earlier versions.
     """
-    if not version_ref:
-        return UNVERIFIED_LABEL, False
+    return version_statuses(conn, [(repo_id, version_ref)])[repo_id]
 
-    rows = conn.execute(
-        """
-        SELECT status, summary, checked_at, scope
-        FROM security_reports
-        WHERE repo_id = ? AND version_ref = ?
-        ORDER BY checked_at DESC
-        """,
-        (repo_id, version_ref),
-    ).fetchall()
 
+def version_statuses(
+    conn: sqlite3.Connection, versions: list[tuple[int, str | None]]
+) -> dict[int, tuple[str, bool]]:
+    """Fetch one selected version per repository in batches of up to 800 parameters."""
+    reports: dict[int, list[sqlite3.Row]] = {key: [] for key, _ in versions}
+    pairs = [(key, ref) for key, ref in versions if ref]
+    for start in range(0, len(pairs), 400):
+        batch = pairs[start:start + 400]
+        placeholders = ", ".join(["(?, ?)"] * len(batch))
+        rows = conn.execute(
+            f"""
+            WITH wanted(repo_id, version_ref) AS (VALUES {placeholders})
+            SELECT r.repo_id, r.status, r.summary, r.checked_at, r.scope
+            FROM wanted JOIN security_reports AS r USING (repo_id, version_ref)
+            ORDER BY r.checked_at DESC, r.report_id DESC
+            """,
+            [value for pair in batch for value in pair],
+        )
+        for row in rows:
+            reports[row["repo_id"]].append(row)
+    return {key: _summarize(rows) for key, rows in reports.items()}
+
+
+def _summarize(rows: list[sqlite3.Row]) -> tuple[str, bool]:
     if not rows:
         return UNVERIFIED_LABEL, False
 

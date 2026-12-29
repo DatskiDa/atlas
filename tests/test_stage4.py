@@ -35,6 +35,22 @@ def make_raw_repo(
 
 
 class TestStage4FeedSelection(unittest.TestCase):
+    def test_security_queries_are_batched(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            cli.run_once(path, observed_at="2026-01-01T12:00:00Z", fetcher=lambda *_: [
+                make_raw_repo(i, f"org/tool-{i}", i) for i in range(1, 402)
+            ])
+            conn = storage.connect(path)
+            try:
+                statements = []
+                conn.set_trace_callback(statements.append)
+                daily = feed.build_daily_feed(conn, "2026-01-01")
+                self.assertEqual(daily.new_finds[0].repo_id, 401)
+                self.assertEqual(sum("security_reports" in sql for sql in statements), 2)
+            finally:
+                conn.close()
+
     def test_preview_does_not_change_tomorrows_feed(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "atlas.db"

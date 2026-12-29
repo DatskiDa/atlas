@@ -55,18 +55,12 @@ def build_daily_feed(
         cooldown_days=cooldown_days,
     )
 
-    eligible = []
-    security_labels: dict[int, str] = {}
-    for c in candidates:
-        repo_id = int(c["repo_id"])
-        if repo_id in recently_shown:
-            continue
-        version_ref = c["pushed_at"] if isinstance(c["pushed_at"], str) else None
-        sec_label, excluded = security.get_version_security_status(conn, repo_id, version_ref)
-        if excluded:
-            continue
-        security_labels[repo_id] = sec_label
-        eligible.append(c)
+    candidates = [c for c in candidates if c["repo_id"] not in recently_shown]
+    statuses = security.version_statuses(conn, [
+        (int(c["repo_id"]), c["pushed_at"] if isinstance(c["pushed_at"], str) else None)
+        for c in candidates
+    ])
+    eligible = [c for c in candidates if not statuses[int(c["repo_id"])][1]]
 
     new_candidates = [c for c in eligible if c["first_seen_day"] == target_date]
     new_candidates.sort(key=lambda c: (-int(c["stars_today"]), int(c["repo_id"])))
@@ -88,7 +82,7 @@ def build_daily_feed(
                 pushed_at=c["pushed_at"] if isinstance(c["pushed_at"], str) else None,
                 section="new",
                 selection_reason=f"Новая находка: впервые обнаружен {target_date} ({stars} звёзд)",
-                security_status=security_labels[repo_id],
+                security_status=statuses[repo_id][0],
             )
         )
 
@@ -120,7 +114,7 @@ def build_daily_feed(
                 pushed_at=c["pushed_at"] if isinstance(c["pushed_at"], str) else None,
                 section="growing",
                 selection_reason=f"Рост за сутки: +{delta} звёзд (с {prev_stars} до {stars})",
-                security_status=security_labels[repo_id],
+                security_status=statuses[repo_id][0],
             )
         )
 
