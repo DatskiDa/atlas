@@ -36,9 +36,10 @@ class VoyagerTimeoutError(VoyagerError):
 class VoyagerRateLimitError(VoyagerError):
     """Raised when the external API rejects a request due to rate limiting."""
 
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
+    def __init__(self, message: str, retry_after: float | None = None, status: int = 429) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+        self.status = status
 
 
 def _parse_retry_after(headers: Any) -> float | None:
@@ -112,6 +113,7 @@ def _get_json(
                 raise VoyagerRateLimitError(
                     f"GitHub API ограничил запросы (HTTP {exc.code}).{wait_hint}",
                     retry_after=retry_after,
+                    status=exc.code,
                 ) from exc
             if 500 <= exc.code < 600 and attempt < attempts - 1:
                 sleeper(backoff_seconds * (2 ** attempt))
@@ -186,6 +188,8 @@ class FetchFailure:
     repo_id: int
     reason: str
     status: int | None = None
+    attempted: bool = True
+    unavailable: bool = False
 
 
 def fetch_repositories_by_ids(
@@ -196,11 +200,22 @@ def fetch_repositories_by_ids(
 ) -> list[dict[str, Any]]:
     """Report unavailable repositories individually when a caller handles failures."""
     items = []
-    for repo_id in repo_ids:
+    remaining = iter(repo_ids)
+    for repo_id in remaining:
         try:
-            items.append(fetch_repository_by_id(repo_id, timeout=timeout))
-        except VoyagerHTTPError as exc:
-            if on_failure is None or exc.status not in (403, 404, 410):
+            item = fetch_repository_by_id(repo_id, timeout=timeout)
+            if item.get("id") != repo_id:
+                raise VoyagerError("ID ответа не совпадает с запрошенным.")
+            items.append(item)
+        except VoyagerError as exc:
+            if on_failure is None:
                 raise
-            on_failure(FetchFailure(repo_id, str(exc), exc.status))
+            status = exc.status if isinstance(exc, (VoyagerHTTPError, VoyagerRateLimitError)) else None
+            unavailable = isinstance(exc, VoyagerHTTPError) and status in (403, 404, 410)
+            on_failure(FetchFailure(repo_id, str(exc), status, unavailable=unavailable))
+            if isinstance(exc, VoyagerRateLimitError) or status == 401:
+                reason = "Ошибка авторизации" if status == 401 else "Лимит запросов"
+                for skipped_id in remaining:
+                    on_failure(FetchFailure(skipped_id, reason, attempted=False))
+                break
     return items

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Iterable
 
 from compass.validation import RejectedRecord, ValidatedRepository
+from voyager.github import FetchFailure
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 
@@ -44,6 +45,7 @@ def save_run(
     records: Iterable[ValidatedRepository],
     rejections: list[RejectedRecord],
     hidden_ids: Iterable[int] = (),
+    failures: Iterable[FetchFailure] = (),
 ) -> bool:
     """Persist a run, repositories, and snapshots in a single transaction.
 
@@ -73,6 +75,11 @@ def save_run(
             [(run_id, r.index, r.field, r.reason) for r in rejections],
         )
 
+        conn.executemany(
+            "INSERT INTO ingestion_errors (run_id, repo_id, attempted, http_status, reason) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [(run_id, f.repo_id, f.attempted, f.status, f.reason) for f in failures],
+        )
         for repo in records_list:
             conn.execute(
                 """
