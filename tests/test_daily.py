@@ -1,0 +1,46 @@
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+from atlas import daily, storage
+
+
+class DailyTests(unittest.TestCase):
+    def test_rotation(self):
+        conn = storage.connect(":memory:")
+        self.addCleanup(conn.close)
+        storage.init_db(conn)
+        conn.executescript("""
+            INSERT INTO repositories(repo_id, full_name, html_url)
+            VALUES (1,'a/b','x'), (2,'a/c','y'), (3,'a/d','z');
+            INSERT INTO public_repositories VALUES (2), (3);
+            INSERT INTO runs VALUES ('new','2026-01-01T00:00:00Z','q',1,0),
+                                    ('old','2025-12-30T00:00:00Z','q',1,0);
+            INSERT INTO snapshots(repo_id,run_id,stars) VALUES (2,'new',1),(3,'old',2);
+        """)
+        self.assertEqual(storage.daily_refresh_ids(conn, "2026-01-01", 40), [3])
+        self.assertEqual(storage.daily_refresh_ids(conn, "2026-01-02", 1), [3])
+
+    @patch("atlas.daily.cli.main")
+    @patch("atlas.daily.cli.refresh_known")
+    def test_partial_run_never_publishes(self, refresh, command):
+        command.return_value = 2
+        self.assertEqual(daily.collect(Path("test.db"), 10, 40), 2)
+        refresh.assert_not_called()
+        command.assert_called_once()
+        command.reset_mock()
+        command.return_value = 0
+        refresh.return_value = daily.cli.RunResult("run", "", 0, [], (
+            daily.cli.FetchFailure(2, "timeout"),
+        ))
+        self.assertEqual(daily.collect(Path("test.db"), 10, 40), 2)
+        command.assert_called_once()
+
+    @patch("atlas.daily.cli.main", side_effect=[0, 1])
+    @patch("atlas.daily.cli.refresh_known")
+    def test_publication_error_propagates(self, refresh, command):
+        refresh.return_value = daily.cli.RunResult("run", "", 0, [])
+        self.assertEqual(daily.collect(Path("test.db"), 10, 40), 1)
+        self.assertIn("--publish-feed", command.call_args.args[0])

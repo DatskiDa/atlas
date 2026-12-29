@@ -52,6 +52,14 @@ def _make_raw(
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/httpx not installed")
 class TestStage6Web(unittest.TestCase):
+    def test_static_assets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with TestClient(create_app(Path(tmp) / "atlas.db")) as client:
+                for name in ("atlas.css", "theme-init.js", "theme.js", "catalog.js", "project.js"):
+                    response = client.get("/static/" + name)
+                    self.assertEqual(response.status_code, 200, name)
+                    self.assertTrue(response.content)
+
     def _seed_db(self, db_path: Path) -> None:
         sha_v1 = "a" * 40
         # Day 1
@@ -95,6 +103,27 @@ class TestStage6Web(unittest.TestCase):
             )
         finally:
             conn.close()
+
+    def test_failed_check_wins_over_success_in_catalog_and_feed(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            db = Path(folder) / "atlas.db"
+            self._seed_db(db)
+            conn = storage.connect(db)
+            try:
+                security.save_security_report(conn, security.SecurityReport(
+                    "failed", 1, "a" * 40, "dependencies", "2026-12-29T13:00:00Z",
+                    "package.json", "error", "недоступно",
+                ))
+            finally:
+                conn.close()
+            with TestClient(create_app(db)) as client:
+                projects = client.get("/api/projects").json()["projects"]
+                self.assertEqual(next(p for p in projects if p["repo_id"] == 1)["security_level"], "error")
+                self.assertEqual(client.get("/api/feed").json()["growing"][0]["security_level"], "error")
+                self.assertEqual(client.get("/api/projects/1").json()["security_level"], "error")
+                page = client.get("/").text
+                self.assertIn("Ошибка проверки", page)
+                self.assertNotIn("OSV: чисто", page)
 
     def test_index_escapes_xss_and_renders_sections(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

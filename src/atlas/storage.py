@@ -175,6 +175,26 @@ def save_run(
     return True
 
 
+def daily_refresh_ids(conn: sqlite3.Connection, day: str, limit: int) -> list[int]:
+    """Rotate public projects, skipping those already observed today."""
+    if limit < 1:
+        raise ValueError("Expected a positive refresh limit")
+    rows = conn.execute(
+        """
+        SELECT p.repo_id
+        FROM public_repositories AS p
+        LEFT JOIN snapshots AS s USING (repo_id)
+        LEFT JOIN runs AS u USING (run_id)
+        GROUP BY p.repo_id
+        HAVING COALESCE(MAX(u.observed_at), '') < ?
+        ORDER BY MAX(u.observed_at), p.repo_id
+        LIMIT ?
+        """,
+        (day, limit),
+    )
+    return [row["repo_id"] for row in rows]
+
+
 def list_known_repo_ids(conn: sqlite3.Connection) -> list[int]:
     """Return all repository IDs currently stored in the database."""
     rows = conn.execute("SELECT repo_id FROM repositories ORDER BY repo_id ASC").fetchall()
