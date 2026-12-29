@@ -51,6 +51,48 @@ def _make_http_error(code: int, reason: str, headers: dict[str, str] | None = No
 
 
 class TestVoyagerReliability(unittest.TestCase):
+    def test_transient_failure_does_not_hide_a_project_or_stop_the_batch(self) -> None:
+        failures = []
+        responses = [github.VoyagerTimeoutError("timeout"), {"id": 2}]
+        with mock.patch.object(github, "fetch_repository_by_id", side_effect=responses):
+            items = github.fetch_repositories_by_ids([1, 2], on_failure=failures.append)
+        self.assertEqual(items, [{"id": 2}])
+        self.assertEqual(failures, [github.FetchFailure(1, "timeout")])
+
+    def test_authentication_error_stops_requests(self) -> None:
+        failures = []
+        with mock.patch.object(github, "fetch_repository_by_id",
+                               side_effect=github.VoyagerHTTPError(401)) as request:
+            items = github.fetch_repositories_by_ids([1, 2], on_failure=failures.append)
+        request.assert_called_once()
+        self.assertEqual(items, [])
+        self.assertEqual(failures[0].status, 401)
+        self.assertFalse(failures[1].attempted)
+
+    def test_unexpected_repository_id_is_not_saved(self) -> None:
+        failures = []
+        with mock.patch.object(github, "fetch_repository_by_id", return_value={"id": 3}):
+            items = github.fetch_repositories_by_ids([1], on_failure=failures.append)
+        self.assertEqual(items, [])
+        self.assertEqual(failures[0].repo_id, 1)
+
+    def test_forbidden_with_remaining_quota_is_not_a_rate_limit(self) -> None:
+        err = _make_http_error(403, "Forbidden", {"X-RateLimit-Remaining": "42"})
+        with mock.patch("urllib.request.urlopen", side_effect=err) as request:
+            with self.assertRaises(github.VoyagerHTTPError) as caught:
+                github._get_json(github.GITHUB_SEARCH_URL)
+        self.assertEqual(caught.exception.status, 403)
+        request.assert_called_once()
+
+    def test_secondary_limit_in_response_message(self) -> None:
+        err = urllib.error.HTTPError(
+            github.GITHUB_SEARCH_URL, 403, "Forbidden", Message(),
+            io.BytesIO(b'{"message":"You have exceeded a secondary rate limit."}'),
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(github.VoyagerRateLimitError):
+                github._get_json(github.GITHUB_SEARCH_URL)
+
     def test_distinguishes_timeout_error_after_retries(self) -> None:
         sleeps: list[float] = []
         with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("timed out")):

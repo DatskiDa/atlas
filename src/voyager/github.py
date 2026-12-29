@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
 DEFAULT_QUERY = "topic:artificial-intelligence is:public archived:false fork:false"
@@ -20,6 +21,14 @@ class VoyagerError(Exception):
     """Raised when Voyager cannot fetch or parse data from an external source."""
 
 
+class VoyagerHTTPError(VoyagerError):
+    """An HTTP failure other than a rate limit."""
+
+    def __init__(self, status: int) -> None:
+        self.status = status
+        super().__init__(f"GitHub API вернул HTTP {status}.")
+
+
 class VoyagerTimeoutError(VoyagerError):
     """Raised when a request to an external source times out."""
 
@@ -27,9 +36,10 @@ class VoyagerTimeoutError(VoyagerError):
 class VoyagerRateLimitError(VoyagerError):
     """Raised when the external API rejects a request due to rate limiting."""
 
-    def __init__(self, message: str, retry_after: float | None = None) -> None:
+    def __init__(self, message: str, retry_after: float | None = None, status: int = 429) -> None:
         super().__init__(message)
         self.retry_after = retry_after
+        self.status = status
 
 
 def _parse_retry_after(headers: Any) -> float | None:
@@ -58,8 +68,14 @@ def _is_rate_limit_403(exc: urllib.error.HTTPError) -> bool:
             return True
         if headers.get("Retry-After") is not None:
             return True
-    reason_lower = str(getattr(exc, "reason", "")).lower()
-    return "rate limit" in reason_lower or "forbidden" in reason_lower
+    if "rate limit" in str(exc.reason).lower():
+        return True
+    # A secondary limit can be reported in the JSON message alone.
+    try:
+        payload = json.loads(exc.read(8192))
+    except (OSError, ValueError):
+        return False
+    return isinstance(payload, dict) and "rate limit" in str(payload.get("message", "")).lower()
 
 
 def _build_headers() -> dict[str, str]:
@@ -97,11 +113,12 @@ def _get_json(
                 raise VoyagerRateLimitError(
                     f"GitHub API ограничил запросы (HTTP {exc.code}).{wait_hint}",
                     retry_after=retry_after,
+                    status=exc.code,
                 ) from exc
             if 500 <= exc.code < 600 and attempt < attempts - 1:
                 sleeper(backoff_seconds * (2 ** attempt))
                 continue
-            raise VoyagerError(f"GitHub API вернул HTTP {exc.code}: {exc.reason}") from exc
+            raise VoyagerHTTPError(exc.code) from exc
         except (TimeoutError, socket.timeout) as exc:
             if attempt < attempts - 1:
                 sleeper(backoff_seconds * (2 ** attempt))
@@ -166,9 +183,39 @@ def fetch_repository_by_id(repo_id: int, timeout: float = 15.0) -> dict[str, Any
     return payload
 
 
+@dataclass(frozen=True)
+class FetchFailure:
+    repo_id: int
+    reason: str
+    status: int | None = None
+    attempted: bool = True
+    unavailable: bool = False
+
+
 def fetch_repositories_by_ids(
     repo_ids: Iterable[int],
     timeout: float = 15.0,
+    *,
+    on_failure: Callable[[FetchFailure], None] | None = None,
 ) -> list[dict[str, Any]]:
-    """Fetch fresh metadata for a sequence of known repository IDs."""
-    return [fetch_repository_by_id(repo_id, timeout=timeout) for repo_id in repo_ids]
+    """Report unavailable repositories individually when a caller handles failures."""
+    items = []
+    remaining = iter(repo_ids)
+    for repo_id in remaining:
+        try:
+            item = fetch_repository_by_id(repo_id, timeout=timeout)
+            if item.get("id") != repo_id:
+                raise VoyagerError("ID ответа не совпадает с запрошенным.")
+            items.append(item)
+        except VoyagerError as exc:
+            if on_failure is None:
+                raise
+            status = exc.status if isinstance(exc, (VoyagerHTTPError, VoyagerRateLimitError)) else None
+            unavailable = isinstance(exc, VoyagerHTTPError) and status in (403, 404, 410)
+            on_failure(FetchFailure(repo_id, str(exc), status, unavailable=unavailable))
+            if isinstance(exc, VoyagerRateLimitError) or status == 401:
+                reason = "Ошибка авторизации" if status == 401 else "Лимит запросов"
+                for skipped_id in remaining:
+                    on_failure(FetchFailure(skipped_id, reason, attempted=False))
+                break
+    return items
