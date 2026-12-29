@@ -6,7 +6,7 @@ import io
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -94,6 +94,18 @@ class TestCompassValidation(unittest.TestCase):
 
 
 class TestAtlasStorageAndCli(unittest.TestCase):
+    def test_cli_explains_rejections_in_both_modes(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "atlas.db"
+            for fetcher, flags in [("search_repositories", []),
+                                   ("fetch_repositories_by_ids", ["--refresh-known"])]:
+                output = io.StringIO()
+                batch = [make_raw_repo(), make_raw_repo(repo_id=102, stars=-1)]
+                with mock.patch.object(cli, fetcher, return_value=batch), redirect_stdout(output):
+                    self.assertEqual(cli.main(["--db", str(path), *flags]), 0)
+                self.assertIn("[stargazers_count]", output.getvalue())
+                self.assertIn("must be an integer", output.getvalue())
+
     def test_private_refresh_removes_previous_feed_candidate(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "atlas.db"
