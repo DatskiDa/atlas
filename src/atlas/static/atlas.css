@@ -1193,3 +1193,6 @@ table.data-table tbody tr:hover { background:var(--surface-hover); }
   .ctrl-btn { padding-inline:8px; }
   .topbar-controls:not(:has(#top-form)) { flex-basis:auto; }
 }
+
+.demo-note { padding: 8px 16px; text-align: center; background: var(--accent-soft); font-size: 14px; }
+body:has(.demo-note) :is(#auto-translate-toggle, #peek-translate-btn) { display: none; }

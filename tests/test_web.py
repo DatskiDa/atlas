@@ -143,6 +143,23 @@ class TestStage6Web(unittest.TestCase):
         self.assertEqual(chart.count("<polyline"), 2)
         self.assertEqual(chart.count("<circle"), 3)
 
+    def test_isolated_demo(self):
+        from atlas.demo import export_snapshot, seed
+
+        with tempfile.TemporaryDirectory() as tmp:
+            original = Path(tmp) / "original.db"
+            self._seed_db(original)
+            snapshot = Path(tmp) / "demo.json"
+            export_snapshot(original, snapshot)
+            self.assertNotIn("web-day1", snapshot.read_text(encoding="utf8"))
+            db = Path(tmp) / "demo.db"
+            seed(db, snapshot)
+            with TestClient(create_app(db, public_demo=True)) as client:
+                self.assertIn("Демоверсия", client.get("/").text)
+                self.assertEqual(client.get("/api/projects").json()["total"], 2)
+                self.assertEqual(client.post("/api/projects/1/translate").status_code, 403)
+                self.assertEqual(client.get("/api/status").json()["totals"]["security_reports"], 0)
+
     def test_static_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             with TestClient(create_app(Path(tmp) / "atlas.db")) as client:

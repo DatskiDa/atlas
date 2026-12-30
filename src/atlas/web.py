@@ -489,6 +489,7 @@ def _render_monitor(st: dict[str, Any]) -> str:
 def create_app(
     db_path: Path | str = DEFAULT_DB_PATH,
     *,
+    public_demo: bool = False,
     translator: Callable[[str], str] | None = None,
 ) -> FastAPI:
     """Create a read-only FastAPI application backed by Atlas SQLite storage."""
@@ -616,6 +617,8 @@ def create_app(
 
     @app.post("/api/projects/{repo_id}/translate")
     def api_translate_project(repo_id: int) -> dict[str, Any]:
+        if public_demo:
+            raise HTTPException(status_code=403, detail="Перевод отключён в демоверсии")
         conn = _open_conn()
         try:
             detail = storage.fetch_project_detail(conn, repo_id)
@@ -823,6 +826,8 @@ def create_app(
 
         <script src="/static/catalog.js"></script>
         """
+        if public_demo:
+            main_html = '<div class="demo-note">Демоверсия · снимок каталога на ' + _esc(dates[0] if dates else None) + '</div>' + main_html
         return _render_shell("Лента", topbar_right, main_html, footer_meta=f"· последний снимок {latest_obs}")
 
     @app.get("/project/{repo_id}", response_class=HTMLResponse)

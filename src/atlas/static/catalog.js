@@ -467,7 +467,7 @@
   const AUTO_TR_KEY = "atlas_auto_translate_v1";
   const autoTrBtn = document.getElementById("auto-translate-toggle");
   let autoTranslate = false;
-  try { autoTranslate = localStorage.getItem(AUTO_TR_KEY) === "1"; } catch {}
+  try { autoTranslate = !document.querySelector(".demo-note") && localStorage.getItem(AUTO_TR_KEY) === "1"; } catch {}
   const inFlight = new Set();
 
   const syncAutoTranslateUI = () => {
