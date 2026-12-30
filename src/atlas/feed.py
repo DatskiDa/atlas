@@ -1,4 +1,4 @@
-"""Daily feed selection logic for Atlas Stage 4."""
+"""Daily feed selection logic for Atlas."""
 
 from __future__ import annotations
 

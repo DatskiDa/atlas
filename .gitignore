@@ -10,6 +10,3 @@ __pycache__/
 *.db-*
 data/
 logs/
-
-GUIDE.md
-AGENTS.md
