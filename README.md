@@ -1,16 +1,20 @@
-# Atlas
+# ![Atlas — от сбора данных GitHub через Voyager и проверки в Compass до ежедневной ленты](docs/images/atlas.png)
 
-![Три слоя Atlas. Voyager собирает данные, Compass проверяет записи, Atlas сохраняет историю и формирует ленту.](docs/images/atlas.png)
-
-Atlas находит новые и быстро растущие репозитории на GitHub. В ленте видно, почему проект попал в подборку и сколько звёзд набрал за сутки.
+Ежедневная подборка новых и быстро растущих репозиториев GitHub. У каждого проекта указано, почему он попал в ленту и сколько звёзд набрал за сутки.
 
 ## Интерфейс
 
-[![Обзор дня в светлой теме](docs/images/feed.png)](docs/images/feed.png)
+### Обзор дня
 
-| Каталог и карточка проекта | Atlas Monitor |
-| --- | --- |
-| [![Фильтр Data Engineering и подробности проекта](docs/images/catalog.png)](docs/images/catalog.png) | [![Свежесть данных и рост базы](docs/images/monitor.png)](docs/images/monitor.png) |
+[![Новые находки и прирост звёзд в ленте Atlas](docs/images/feed.png)](docs/images/feed.png)
+
+### Каталог и карточка проекта
+
+[![Проекты Data Engineering и открытая карточка Apache Superset](docs/images/catalog.png)](docs/images/catalog.png)
+
+### Atlas Monitor
+
+[![Свежесть данных, рост базы и журнал сборов](docs/images/monitor.png)](docs/images/monitor.png)
 
 ## Стек
 
