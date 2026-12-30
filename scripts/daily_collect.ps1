@@ -2,7 +2,7 @@ param(
     [ValidateRange(1, 10)][int]$PerProfile = 10,
     [string]$ScheduledAt,
     [string]$DbPath = "data\atlas.db",
-    [ValidateRange(1, 2147483647)][int]$RefreshLimit = 40
+    [ValidateRange(0, 2147483647)][int]$RefreshLimit = 0
 )
 
 $ErrorActionPreference = "Stop"

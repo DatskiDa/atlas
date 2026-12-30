@@ -24,6 +24,19 @@ class DailyTests(unittest.TestCase):
             self.assertEqual(daily.collect(db, 10, 40), 0)
             command.assert_not_called()
 
+    @patch("atlas.daily.cli.main", return_value=0)
+    @patch("atlas.daily.cli.refresh_known")
+    def test_full_refresh_continues_after_ten_batches(self, refresh, command):
+        batch = daily.cli.RunResult("batch", "", 100, [])
+        tail = daily.cli.RunResult("tail", "", 3, [])
+        empty = daily.cli.RunResult("done", "", 0, [])
+        refresh.side_effect = [batch] * 10 + [tail, empty]
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(daily.collect(Path(tmp) / "db", 10), 0)
+        self.assertEqual(refresh.call_count, 12)
+        self.assertTrue(all(c.kwargs["daily_limit"] == 100 for c in refresh.call_args_list))
+        self.assertIn("--publish-feed", command.call_args.args[0])
+
     def test_rotation(self):
         conn = storage.connect(":memory:")
         self.addCleanup(conn.close)
