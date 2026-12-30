@@ -7,7 +7,7 @@
 #>
 
 param(
-    [string]$Time = "10:00",
+    [ValidatePattern("^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")][string]$Time = "10:00",
     [string]$TaskName = "AtlasDailyCollect",
     [switch]$Uninstall
 )
@@ -32,12 +32,21 @@ if (-not (Test-Path $ScriptPath)) {
 
 $Action = New-ScheduledTaskAction `
     -Execute "powershell.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`""
+    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ScriptPath`" -ScheduledAt $Time"
 
 $Trigger = New-ScheduledTaskTrigger -Daily -At $Time
 
+$Resume = New-CimInstance -Namespace Root/Microsoft/Windows/TaskScheduler -ClassName MSFT_TaskEventTrigger -ClientOnly -Property @{
+    Enabled = $true
+    Delay = 'PT1M'
+    Subscription = '<QueryList><Query Id="0" Path="System"><Select Path="System">*[System[Provider[@Name="Microsoft-Windows-Power-Troubleshooter"] and EventID=1]]</Select></Query></QueryList>'
+}
+
+$Resume.PSObject.TypeNames.Insert(0, 'Microsoft.Management.Infrastructure.CimInstance#MSFT_TaskTrigger')
 $Settings = New-ScheduledTaskSettingsSet `
     -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -RestartCount 2 -RestartInterval (New-TimeSpan -Minutes 30) `
     -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
@@ -45,9 +54,9 @@ $Settings = New-ScheduledTaskSettingsSet `
 Register-ScheduledTask `
     -TaskName $TaskName `
     -Action $Action `
-    -Trigger $Trigger `
+    -Trigger @($Trigger, $Resume) `
     -Settings $Settings `
-    -Description "Ежедневный сбор и публикация ленты Atlas (refresh-known -> discover -> publish-feed)" `
+    -Description "Ежедневный сбор и публикация ленты Atlas (discover -> refresh -> publish-feed)" `
     -Force | Out-Null
 
 Write-Output "Задача '$TaskName' настроена: ежедневный запуск в $Time (с догоняющим запуском после сна)."
