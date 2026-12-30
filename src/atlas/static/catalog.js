@@ -34,7 +34,7 @@
   const secCatTitle = document.getElementById("sec-catalog-title");
   const savedCountEl = document.getElementById("saved-count");
 
-  // Q19: Focus search on "/"
+  // Focus search on "/"
   document.addEventListener("keydown", (ev) => {
     if (ev.key === "/" && document.activeElement !== searchInput && !["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) {
       ev.preventDefault();
@@ -207,7 +207,7 @@
   });
   sortSelect.addEventListener("change", applyState);
 
-  // Q24: Bookmarks export (Markdown & JSON)
+  // Bookmarks export (Markdown & JSON)
   async function collectSavedRows() {
     try {
       const response = await fetch("/api/projects");
@@ -246,7 +246,7 @@
     downloadBlob("atlas-bookmarks.md", lines.join("\n"), "text/markdown");
   });
 
-  // Q21: Side Peek Drawer
+  // Side Peek Drawer
   const drawer = document.getElementById("peek-drawer");
   const backdrop = document.getElementById("peek-backdrop");
   const peekBody = document.getElementById("peek-body");

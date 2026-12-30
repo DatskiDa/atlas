@@ -1,4 +1,4 @@
-"""Command-line entry point for Atlas Stage 1."""
+"""Command-line entry point for Atlas."""
 
 from __future__ import annotations
 

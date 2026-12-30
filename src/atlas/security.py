@@ -1,4 +1,4 @@
-"""Static security report storage and manifest checks for Atlas Stage 5.
+"""Static security report storage and manifest checks for Atlas.
 
 Never executes external code or installers. Reports are strictly bound to
 (repo_id, version_ref) so a new unverified version never inherits an old report.

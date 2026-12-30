@@ -173,7 +173,7 @@ body {
   outline-offset: 2px;
 }
 
-/* Compact 50px Top Bar (Q10) */
+/* Compact 50px Top Bar */
 header.topbar {
   position: sticky;
   top: 0;
@@ -398,7 +398,7 @@ aside.sidebar {
   flex-shrink: 0;
 }
 
-/* Main Content Area (Q11: no marketing hero) */
+/* Main Content Area */
 .content-head {
   display: flex;
   flex-wrap: wrap;
@@ -432,7 +432,7 @@ aside.sidebar {
   gap: 0.4rem;
 }
 
-/* Sections & Registry Rows (Q13-Q18, Q23) */
+/* Sections & Registry Rows */
 .section-block {
   margin-bottom: 1.35rem;
 }
@@ -691,7 +691,7 @@ aside.sidebar {
   text-overflow: ellipsis;
 }
 
-/* Side Peek Drawer (Q21) with smooth slide/fade motion */
+/* Side Peek Drawer with smooth slide/fade motion */
 .drawer-backdrop {
   position: fixed;
   inset: 0;
@@ -952,7 +952,7 @@ table.data-table thead th {
   color: var(--muted);
 }
 
-/* Quiet Footer (Q25) */
+/* Quiet Footer */
 footer.site-footer {
   border-top: 1px solid var(--border);
   padding: 0.75rem 1.25rem;
