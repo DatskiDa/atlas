@@ -392,72 +392,119 @@ def list_available_dates(conn: sqlite3.Connection) -> list[str]:
     return [str(row["obs_day"]) for row in rows]
 
 
+# Rank only keys, not descriptions. Match daily_snapshots' run_id tie-breaker.
+_CATALOG = """
+WITH ranked AS (
+    SELECT s.repo_id, s.run_id, substr(u.observed_at, 1, 10) AS last_day,
+           substr(MIN(u.observed_at) OVER (PARTITION BY s.repo_id), 1, 10) AS first_seen_day,
+           ROW_NUMBER() OVER (
+               PARTITION BY s.repo_id ORDER BY u.observed_at DESC, s.run_id DESC
+           ) AS rn
+    FROM snapshots s JOIN runs u USING (run_id)
+    JOIN public_repositories USING (repo_id)
+),
+visible AS (
+    SELECT s.repo_id, s.observed_full_name AS full_name, s.observed_url AS html_url,
+           s.observed_description AS description, s.stars, s.pushed_at, s.commit_sha,
+           r.last_day, r.first_seen_day, m.language, m.topics, m.created_at,
+           m.license_spdx, m.category, m.discovery_profile, m.description_ru
+    FROM ranked r JOIN snapshots s USING (repo_id, run_id)
+    LEFT JOIN repository_metadata m USING (repo_id)
+    WHERE r.rn = 1 AND s.observed_url IS NOT NULL AND s.observed_full_name IS NOT NULL
+      -- Match security._summarize: only a completed clean check of the same
+      -- version, kind and scope can supersede a critical finding.
+      AND NOT EXISTS (
+          SELECT 1 FROM security_reports bad
+          WHERE bad.repo_id = s.repo_id AND bad.version_ref = s.commit_sha
+            AND length(s.commit_sha) = 40 AND s.commit_sha NOT GLOB '*[^0-9a-f]*'
+            AND bad.status = 'critical'
+            AND NOT EXISTS (
+                SELECT 1 FROM security_reports clean
+                WHERE clean.repo_id = bad.repo_id AND clean.version_ref = bad.version_ref
+                  AND clean.check_kind = bad.check_kind AND clean.scope = bad.scope
+                  AND clean.status = 'no_findings'
+                  AND (clean.checked_at, clean.rowid) > (bad.checked_at, bad.rowid)
+            )
+      )
+)
+"""
+
+_CATALOG_ROWS = """
+SELECT v.*, v.stars - (
+    SELECT old.stars FROM snapshots old JOIN runs u USING (run_id)
+    WHERE old.repo_id = v.repo_id
+      AND substr(u.observed_at, 1, 10) = date(v.last_day, '-1 day')
+    ORDER BY u.observed_at DESC, old.run_id DESC LIMIT 1
+) AS stars_delta
+FROM visible v
+"""
+
+_CATALOG_ORDER = {
+    "default": "stars DESC, repo_id",
+    "stars": "stars DESC, repo_id",
+    "created": "created_at DESC, stars DESC, repo_id",
+    "delta": "stars_delta DESC, stars DESC, repo_id",
+}
+
+
+def catalog_counts(conn: sqlite3.Connection) -> tuple[int, dict[str, int], dict[str, int]]:
+    """Return sidebar totals without transferring project records."""
+    categories: dict[str, int] = {}
+    languages: dict[str, int] = {}
+    total = 0
+    for category, language, count in conn.execute(
+        _CATALOG + "SELECT category, language, COUNT(*) FROM visible GROUP BY category, language"
+    ):
+        total += count
+        if category:
+            categories[category] = categories.get(category, 0) + count
+        if language:
+            languages[language] = languages.get(language, 0) + count
+    return total, categories, languages
+
+
+def catalog_page(
+    conn: sqlite3.Connection, *, query: str | None = None, category: str | None = None,
+    language: str | None = None, saved_ids: list[int] | None = None,
+    sort: str = "default", page: int = 1, size: int | None = None,
+) -> tuple[list[dict[str, object]], int, int, int]:
+    """Filter before counting and paging. size=None is the full export."""
+    if page < 1 or (size is not None and not 1 <= size <= 100):
+        raise ValueError("Invalid catalog page")
+    # SQLite lower() only handles ASCII. Keep Unicode and literal %/_ searches.
+    conn.create_function("atlas_lower", 1, str.lower, deterministic=True)
+    filters = []
+    args = []
+    for column, value in (("category", category), ("language", language)):
+        if value and value.strip():
+            filters.append(f"atlas_lower(coalesce({column}, '')) = ?")
+            args.append(value.strip().lower())
+    if query and query.strip():
+        filters.append("""instr(atlas_lower(full_name || ' ' || coalesce(description, '')
+            || ' ' || coalesce(topics, '') || ' ' || coalesce(language, '')
+            || ' ' || coalesce(category, '')), ?) > 0""")
+        args.append(query.strip().lower())
+    if saved_ids is not None:
+        filters.append("repo_id IN (SELECT value FROM json_each(?))")
+        args.append(json.dumps(saved_ids))
+    where = " WHERE " + " AND ".join(filters) if filters else ""
+    sql = _CATALOG + _CATALOG_ROWS + where + " ORDER BY " + _CATALOG_ORDER[sort]
+    if size is None:
+        rows = [dict(row) for row in conn.execute(sql, args)]
+        return rows, len(rows), 1, 1
+
+    total = conn.execute(_CATALOG + "SELECT COUNT(*) FROM visible" + where, args).fetchone()[0]
+    pages = max(1, (total + size - 1) // size)
+    page = min(page, pages)
+    cursor = conn.execute(sql + " LIMIT ? OFFSET ?", [*args, size, (page - 1) * size])
+    return [dict(row) for row in cursor], total, page, pages
+
+
 def fetch_catalog(
-    conn: sqlite3.Connection,
-    *,
-    query: str | None = None,
-    category: str | None = None,
-    language: str | None = None,
+    conn: sqlite3.Connection, *, query: str | None = None,
+    category: str | None = None, language: str | None = None,
 ) -> list[dict[str, object]]:
-    """Return public repositories with their latest snapshot and metadata for the web catalog."""
-    rows = conn.execute(
-        """
-        WITH latest_day AS (
-            SELECT repo_id, MAX(obs_day) AS last_day, MIN(obs_day) AS first_seen_day
-            FROM daily_snapshots
-            GROUP BY repo_id
-        )
-        SELECT
-            r.repo_id,
-            s.observed_full_name AS full_name,
-            s.observed_url AS html_url,
-            s.observed_description AS description,
-            s.stars,
-            s.stars - prev.stars AS stars_delta,
-            s.pushed_at,
-            s.commit_sha,
-            ld.last_day,
-            ld.first_seen_day,
-            m.language,
-            m.topics,
-            m.created_at,
-            m.license_spdx,
-            m.category,
-            m.discovery_profile,
-            m.description_ru
-        FROM latest_day AS ld
-        JOIN daily_snapshots AS s
-            ON s.repo_id = ld.repo_id AND s.obs_day = ld.last_day
-        LEFT JOIN daily_snapshots AS prev
-            ON prev.repo_id = ld.repo_id AND prev.obs_day = date(ld.last_day, '-1 day')
-        JOIN public_repositories AS pub ON pub.repo_id = ld.repo_id
-        JOIN repositories AS r ON r.repo_id = ld.repo_id
-        LEFT JOIN repository_metadata AS m ON m.repo_id = ld.repo_id
-        WHERE s.observed_url IS NOT NULL AND s.observed_full_name IS NOT NULL
-        ORDER BY s.stars DESC, r.repo_id ASC
-        """
-    ).fetchall()
-
-    q_norm = query.strip().lower() if query and query.strip() else None
-    cat_norm = category.strip().lower() if category and category.strip() else None
-    lang_norm = language.strip().lower() if language and language.strip() else None
-
-    result: list[dict[str, object]] = []
-    for row in rows:
-        item = dict(row)
-        if cat_norm and str(item.get("category") or "").lower() != cat_norm:
-            continue
-        if lang_norm and str(item.get("language") or "").lower() != lang_norm:
-            continue
-        if q_norm:
-            haystack = " ".join(
-                str(item.get(k) or "")
-                for k in ("full_name", "description", "topics", "language", "category")
-            ).lower()
-            if q_norm not in haystack:
-                continue
-        result.append(item)
-    return result
+    return catalog_page(conn, query=query, category=category, language=language)[0]
 
 
 def fetch_project_detail(conn: sqlite3.Connection, repo_id: int) -> dict[str, object] | None:

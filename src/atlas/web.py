@@ -470,8 +470,7 @@ def create_app(
         finally:
             conn.close()
 
-    def visible_projects(conn, q=None, category=None, language=None):
-        rows = storage.fetch_catalog(conn, query=q, category=category, language=language)
+    def annotate_projects(conn, rows):
         statuses = security.assessments(
             conn,
             [(int(r["repo_id"]), r["commit_sha"] if isinstance(r["commit_sha"], str) else None) for r in rows],
@@ -500,24 +499,17 @@ def create_app(
     ) -> dict[str, Any]:
         conn = _open_conn()
         try:
-            rows = visible_projects(conn, q, category, language)
+            # Keep totals, page boundaries and security labels on one snapshot.
+            conn.execute("BEGIN")
+            rows, total, page, pages = storage.catalog_page(
+                conn, query=q, category=category, language=language, saved_ids=saved_ids,
+                sort=sort, page=page, size=size,
+            )
+            rows = annotate_projects(conn, rows)
         finally:
             conn.close()
-        if saved_ids is not None:
-            saved = set(saved_ids)
-            rows = [row for row in rows if row["repo_id"] in saved]
-        # SQL already orders by stars DESC, repo_id ASC, including ties.
-        if sort == "created":
-            rows.sort(key=lambda row: row["created_at"] or "", reverse=True)
-        elif sort == "delta":
-            rows.sort(key=lambda row: (row["stars_delta"] is not None, row["stars_delta"] or 0),
-                      reverse=True)
-        total = len(rows)
-        pages = max(1, (total + size - 1) // size)
-        page = min(page, pages)
-        start = (page - 1) * size
         return {"page": page, "pages": pages, "total": total, "size": size,
-                "html": "".join(_render_row_html(row) for row in rows[start:start + size])}
+                "html": "".join(_render_row_html(row) for row in rows)}
 
     @app.get("/api/projects")
     def api_projects(
@@ -527,7 +519,8 @@ def create_app(
     ) -> dict[str, Any]:
         conn = _open_conn()
         try:
-            projects = visible_projects(conn, q, category, language)
+            rows = storage.fetch_catalog(conn, query=q, category=category, language=language)
+            projects = annotate_projects(conn, rows)
             return {"total": len(projects), "projects": projects}
         finally:
             conn.close()
@@ -591,16 +584,7 @@ def create_app(
                 if effective_date
                 else feed.DailyFeed(target_date="нет данных", new_finds=[], growing=[])
             )
-            catalog = visible_projects(conn)
-            lang_counts: dict[str, int] = {}
-            cat_counts: dict[str, int] = {}
-            for item in catalog:
-                if item.get("language"):
-                    lg = str(item["language"])
-                    lang_counts[lg] = lang_counts.get(lg, 0) + 1
-                if item.get("category"):
-                    ct = str(item["category"])
-                    cat_counts[ct] = cat_counts.get(ct, 0) + 1
+            catalog_total, cat_counts, lang_counts = storage.catalog_counts(conn)
             sys_totals = storage.fetch_system_status(conn)["totals"]
         finally:
             conn.close()
@@ -635,7 +619,7 @@ def create_app(
         cat_nav_html = (
             f'<li><button type="button" class="nav-item js-cat" data-cat="" '
             f'aria-pressed="{"true" if not active_cat else "false"}">'
-            f'<span>Все категории</span><span class="nav-count">{len(catalog)}</span></button></li>'
+            f'<span>Все категории</span><span class="nav-count">{catalog_total}</span></button></li>'
             + "".join(
                 f'<li><button type="button" class="nav-item js-cat" data-cat="{_esc(c)}" '
                 f'aria-pressed="{"true" if active_cat == c else "false"}">'
@@ -647,7 +631,7 @@ def create_app(
 
         lang_nav_html = (
             '<li><button type="button" class="nav-item js-lang" data-lang="" aria-pressed="true">'
-            f'<span>Все языки</span><span class="nav-count">{len(catalog)}</span></button></li>'
+            f'<span>Все языки</span><span class="nav-count">{catalog_total}</span></button></li>'
             + "".join(
                 f'<li><button type="button" class="nav-item js-lang" data-lang="{_esc(lg)}" aria-pressed="false">'
                 f'<span class="nav-left"><span class="lang-dot" style="background:{_LANG_COLORS.get(lg.lower(), "#888")}" aria-hidden="true"></span>{_esc(lg)}</span>'
@@ -698,7 +682,7 @@ def create_app(
                 <li><button type="button" class="nav-item js-view" data-view="overview" aria-pressed="true"><span>Обзор дня</span><span class="nav-count">{total_daily}</span></button></li>
                 <li><button type="button" class="nav-item js-view" data-view="new" aria-pressed="false"><span>Новые находки</span><span class="nav-count">{len(daily.new_finds)}</span></button></li>
                 <li><button type="button" class="nav-item js-view" data-view="growing" aria-pressed="false"><span>Растущие</span><span class="nav-count">{len(daily.growing)}</span></button></li>
-                <li><button type="button" class="nav-item js-view" data-view="catalog" aria-pressed="false"><span>Весь каталог</span><span class="nav-count">{len(catalog)}</span></button></li>
+                <li><button type="button" class="nav-item js-view" data-view="catalog" aria-pressed="false"><span>Весь каталог</span><span class="nav-count">{catalog_total}</span></button></li>
                 <li><button type="button" class="nav-item js-view" data-view="saved" aria-pressed="false"><span>Закладки</span><span class="nav-count" id="saved-count">0</span></button></li>
                 <li><a class="nav-item" href="/status"><span>Статус базы</span><span class="nav-count">{sys_totals['runs']}</span></a></li>
               </ul>
@@ -723,7 +707,7 @@ def create_app(
             <div class="content-head">
               <h1>
                 <span id="view-title">Обзор дня</span>
-                <span class="day-summary">{_esc(daily.target_date)} · <span id="visible-summary">{len(catalog)} в базе</span></span>
+                <span class="day-summary">{_esc(daily.target_date)} · <span id="visible-summary">{catalog_total} в базе</span></span>
               </h1>
               <div class="head-actions" id="saved-export-bar" hidden>
                 <button type="button" class="ctrl-btn" id="export-md">Экспорт Markdown</button>
@@ -742,7 +726,7 @@ def create_app(
             </section>
 
             <section class="section-block" id="sec-catalog" hidden>
-              <div class="section-bar"><h2 id="sec-catalog-title">Весь каталог</h2><span id="cnt-catalog">{len(catalog)}</span></div>
+              <div class="section-bar"><h2 id="sec-catalog-title">Весь каталог</h2><span id="cnt-catalog">{catalog_total}</span></div>
               <nav class="pager" aria-label="Страницы каталога">
                 <span id="page-info" role="status"></span>
                 <button class="ctrl-btn" type="button" id="page-prev" disabled>← Назад</button>
