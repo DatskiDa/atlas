@@ -14,34 +14,7 @@
   sync();
   btn.addEventListener("click", (ev) => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    if (!document.startViewTransition || reduced) {
-      applyTheme(next);
-      return;
-    }
-    const rect = btn.getBoundingClientRect();
-    const x = ev.clientX || (rect.left + rect.width / 2);
-    const y = ev.clientY || (rect.top + rect.height / 2);
-    const endRadius = Math.hypot(
-      Math.max(x, window.innerWidth - x),
-      Math.max(y, window.innerHeight - y)
-    );
-    const transition = document.startViewTransition(() => applyTheme(next));
-    transition.ready.then(() => {
-      document.documentElement.animate(
-        {
-          clipPath: [
-            `circle(0px at ${x}px ${y}px)`,
-            `circle(${endRadius}px at ${x}px ${y}px)`,
-          ],
-        },
-        {
-          duration: 820,
-          easing: "cubic-bezier(0.25, 1, 0.5, 1)",
-          pseudoElement: "::view-transition-new(root)",
-        }
-      );
-    });
+    applyTheme(next);
   });
 
   // Accent color picker

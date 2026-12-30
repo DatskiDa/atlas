@@ -120,6 +120,29 @@ class TestStage6Web(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_monitor_growth_and_aliases(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "catalog.db"
+            self._seed_db(db)
+            with TestClient(create_app(db)) as client:
+                self.assertIn("Atlas Monitor", client.get("/monitor").text)
+                data = client.get("/api/monitor").json()
+                self.assertEqual(data, client.get("/api/status").json())
+                self.assertEqual(data["growth"][-1], {
+                    "day": "2026-12-29", "added": 1, "updated": 1, "total": 2,
+                })
+                self.assertIsNone(data["success_pct"])
+
+    def test_chart_leaves_missing_days_open(self):
+        from atlas.web import _render_sparkline
+        chart = _render_sparkline([
+            {"obs_day": "2026-12-01", "stars": 1},
+            {"obs_day": "2026-12-02", "stars": 2},
+            {"obs_day": "2026-12-05", "stars": 8},
+        ])
+        self.assertEqual(chart.count("<polyline"), 2)
+        self.assertEqual(chart.count("<circle"), 3)
+
     def test_static_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             with TestClient(create_app(Path(tmp) / "atlas.db")) as client:
