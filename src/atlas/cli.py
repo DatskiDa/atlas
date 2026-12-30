@@ -414,7 +414,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--category",
         choices=discovery.CATEGORY_NAMES,
-        help="Отфильтровать просмотр --feed по категории (ai, python, automation, alternatives).",
+        help="Отфильтровать просмотр --feed по категории.",
     )
     modes.add_argument(
         "--refresh-known",

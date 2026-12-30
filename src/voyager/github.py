@@ -155,19 +155,24 @@ def search_repositories(
     timeout: float = 15.0,
     sort: str | None = None,
     order: str = "desc",
+    *, page: int = 1,
 ) -> list[dict[str, Any]]:
     """Fetch public repositories from GitHub REST Search API.
 
     Raises VoyagerError on network, timeout, HTTP, or JSON structure errors.
     """
-    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 10:
-        raise ValueError("limit must be an integer between 1 and 10")
+    if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 100:
+        raise ValueError("limit must be an integer between 1 and 100")
+    if type(page) is not int or page < 1 or (page - 1) * limit >= 1000:
+        raise ValueError("page outside GitHub search window")
     if sort is not None and sort not in {"stars", "forks", "help-wanted-issues", "updated"}:
         raise ValueError("sort must be one of: stars, forks, help-wanted-issues, updated")
     if order not in {"asc", "desc"}:
         raise ValueError("order must be 'asc' or 'desc'")
 
     query_params: dict[str, object] = {"q": query, "per_page": limit}
+    if page > 1:
+        query_params["page"] = page
     if sort is not None:
         query_params["sort"] = sort
         query_params["order"] = order

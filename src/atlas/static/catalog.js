@@ -206,7 +206,7 @@
       const d = await resp.json();
       if (request !== peekRequest) return;
       peekGhLink.href = d.html_url;
-      const catLabels = { ai: "AI", python: "Python", automation: "Automation", alternatives: "Self-Hosted" };
+      const catLabels = { ai: "AI", python: "Python", automation: "Automation", alternatives: "Self-Hosted", data: "Data Engineering", devtools: "Developer Tools", security: "Security", databases: "Databases" };
       const fmtNum = (n) => Number(n || 0).toLocaleString("ru-RU");
       const fmtDate = (iso) => {
         if (!iso) return "—";

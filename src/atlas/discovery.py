@@ -127,7 +127,9 @@ DEFAULT_PROFILES: tuple[DiscoveryProfile, ...] = (
 
 PROFILE_MAP: dict[str, DiscoveryProfile] = {p.name: p for p in DEFAULT_PROFILES}
 PROFILE_NAMES: tuple[str, ...] = tuple(p.name for p in DEFAULT_PROFILES)
-CATEGORY_NAMES: tuple[str, ...] = tuple(dict.fromkeys(p.category for p in DEFAULT_PROFILES))
+CATEGORY_NAMES: tuple[str, ...] = tuple(dict.fromkeys(p.category for p in DEFAULT_PROFILES)) + (
+    "data", "devtools", "security", "databases",
+)
 
 _SPAM_DESCRIPTION_PHRASES: tuple[str, ...] = (
     "adapted from a trending project",
@@ -248,6 +250,7 @@ def discover_repositories(
     observed_at: str | None = None,
     fetcher: Callable[[str, int, str | None], list[dict[str, Any]]] | None = None,
     apply_noise_filter: bool = True,
+    *, new_limit: int | None = None,
 ) -> DiscoveryResult:
     """Run discovery across profiles, deduplicate across profiles, validate, and persist."""
     actual_profiles = list(profiles) if profiles is not None else list(DEFAULT_PROFILES)
@@ -317,6 +320,10 @@ def discover_repositories(
     try:
         storage.init_db(conn)
         known_before = set(storage.list_known_repo_ids(conn))
+        if new_limit is not None:
+            if new_limit < 1:
+                raise ValueError("new_limit must be positive")
+            kept_records = [r for r in kept_records if r.repo_id not in known_before][:new_limit]
         storage.save_run(
             conn=conn,
             run_id=actual_run_id,

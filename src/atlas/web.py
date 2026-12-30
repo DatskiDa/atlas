@@ -88,6 +88,10 @@ _CATEGORY_LABELS: dict[str, str] = {
     "python": "Python",
     "automation": "Automation",
     "alternatives": "Self-Hosted",
+    "data": "Data Engineering",
+    "devtools": "Developer Tools",
+    "security": "Security",
+    "databases": "Databases",
 }
 
 _MONTHS_RU = (

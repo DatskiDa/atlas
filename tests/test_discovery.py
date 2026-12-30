@@ -16,7 +16,7 @@ SRC_DIR = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
-from atlas import cli, discovery, storage
+from atlas import catalog, cli, discovery, storage
 from compass.validation import validate_batch
 from voyager.github import VoyagerRateLimitError
 
@@ -46,6 +46,33 @@ def make_raw_repo(
         "topics": topics if topics is not None else ["Artificial-Intelligence", "cli", "cli"],
         "license": license_obj if license_obj is not None else {"spdx_id": "MIT"},
     }
+
+
+class CatalogTests(unittest.TestCase):
+    def test_resume_after_limit_and_skip_filled_catalog(self):
+        plan = {"data": (101, "topic:data-engineering")}
+        rows = [make_raw_repo(i, f"org/tool-{i}", 20) for i in range(1, 103)]
+        search = mock.Mock(side_effect=[rows[:100], VoyagerRateLimitError("limit")])
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            db = Path(tmp) / "catalog.db"
+            with self.assertRaises(VoyagerRateLimitError):
+                catalog.fill(db, plan, search)
+            self.assertEqual(catalog.counts(db), {"data": 100})
+            search = mock.Mock(side_effect=[rows[:100], rows[99:]])
+            self.assertTrue(catalog.fill(db, plan, search))
+            self.assertEqual([c.kwargs["page"] for c in search.call_args_list], [1, 2])
+            self.assertEqual(catalog.counts(db), {"data": 101})
+            self.assertTrue(catalog.fill(db, plan, search))
+            self.assertEqual(search.call_count, 2)
+
+    def test_search_page_bounds(self):
+        with mock.patch("voyager.github._get_json", return_value={"items": []}) as request:
+            discovery.search_repositories(limit=100, page=10)
+            self.assertIn("page=10", request.call_args.args[0])
+            for page in (0, 11):
+                with self.assertRaises(ValueError):
+                    discovery.search_repositories(limit=100, page=page)
+            request.assert_called_once()
 
 
 class TestDiscoveryQueriesAndMetadata(unittest.TestCase):
