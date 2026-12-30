@@ -11,7 +11,7 @@ import urllib.request
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import HTMLResponse
@@ -470,6 +470,55 @@ def create_app(
         finally:
             conn.close()
 
+    def visible_projects(conn, q=None, category=None, language=None):
+        rows = storage.fetch_catalog(conn, query=q, category=category, language=language)
+        statuses = security.assessments(
+            conn,
+            [(int(r["repo_id"]), r["commit_sha"] if isinstance(r["commit_sha"], str) else None) for r in rows],
+        )
+        projects = []
+        for row in rows:
+            assessment = statuses[int(row["repo_id"])]
+            if assessment.excluded:
+                continue
+            item = dict(row)
+            item["security_status"] = assessment.label
+            item["security_level"] = assessment.level
+            item["topics"] = list(feed._parse_topics(item.get("topics")))
+            projects.append(item)
+        return projects
+
+    @app.post("/api/catalog/page")
+    def catalog_page(
+        saved_ids: list[int] | None = None,
+        page: int = Query(1, ge=1),
+        size: int = Query(25, ge=1, le=100),
+        q: str = "",
+        category: str = "",
+        language: str = "",
+        sort: Literal["default", "stars", "created", "delta"] = "default",
+    ) -> dict[str, Any]:
+        conn = _open_conn()
+        try:
+            rows = visible_projects(conn, q, category, language)
+        finally:
+            conn.close()
+        if saved_ids is not None:
+            saved = set(saved_ids)
+            rows = [row for row in rows if row["repo_id"] in saved]
+        # SQL already orders by stars DESC, repo_id ASC, including ties.
+        if sort == "created":
+            rows.sort(key=lambda row: row["created_at"] or "", reverse=True)
+        elif sort == "delta":
+            rows.sort(key=lambda row: (row["stars_delta"] is not None, row["stars_delta"] or 0),
+                      reverse=True)
+        total = len(rows)
+        pages = max(1, (total + size - 1) // size)
+        page = min(page, pages)
+        start = (page - 1) * size
+        return {"page": page, "pages": pages, "total": total, "size": size,
+                "html": "".join(_render_row_html(row) for row in rows[start:start + size])}
+
     @app.get("/api/projects")
     def api_projects(
         q: str | None = Query(default=None),
@@ -478,21 +527,7 @@ def create_app(
     ) -> dict[str, Any]:
         conn = _open_conn()
         try:
-            rows = storage.fetch_catalog(conn, query=q, category=category, language=language)
-            statuses = security.assessments(
-                conn,
-                [(int(r["repo_id"]), r["commit_sha"] if isinstance(r["commit_sha"], str) else None) for r in rows],
-            )
-            projects = []
-            for row in rows:
-                assessment = statuses[int(row["repo_id"])]
-                if assessment.excluded:
-                    continue
-                item = dict(row)
-                item["security_status"] = assessment.label
-                item["security_level"] = assessment.level
-                item["topics"] = list(feed._parse_topics(item.get("topics")))
-                projects.append(item)
+            projects = visible_projects(conn, q, category, language)
             return {"total": len(projects), "projects": projects}
         finally:
             conn.close()
@@ -556,28 +591,16 @@ def create_app(
                 if effective_date
                 else feed.DailyFeed(target_date="нет данных", new_finds=[], growing=[])
             )
-            catalog_rows = storage.fetch_catalog(conn, query=q, category=category)
-            cat_statuses = security.assessments(
-                conn,
-                [(int(r["repo_id"]), r["commit_sha"] if isinstance(r["commit_sha"], str) else None) for r in catalog_rows],
-            )
-            catalog = []
+            catalog = visible_projects(conn)
             lang_counts: dict[str, int] = {}
             cat_counts: dict[str, int] = {}
-            for r in catalog_rows:
-                assessment = cat_statuses[int(r["repo_id"])]
-                if assessment.excluded:
-                    continue
-                item = dict(r)
-                item["security_status"] = assessment.label
-                item["security_level"] = assessment.level
+            for item in catalog:
                 if item.get("language"):
                     lg = str(item["language"])
                     lang_counts[lg] = lang_counts.get(lg, 0) + 1
                 if item.get("category"):
                     ct = str(item["category"])
                     cat_counts[ct] = cat_counts.get(ct, 0) + 1
-                catalog.append(item)
             sys_totals = storage.fetch_system_status(conn)["totals"]
         finally:
             conn.close()
@@ -655,14 +678,6 @@ def create_app(
             else '<div class="quiet-empty"><span>Растущие за 24ч — пока нет данных (нужно ≥ 2 соседних дней UTC)</span><span>0</span></div>'
         )
 
-        catalog_block = (
-            f'<ul class="registry" id="list-catalog">'
-            + "".join(_render_row_html(item, section_kind="catalog") for item in catalog)
-            + "</ul>"
-            if catalog
-            else '<div class="quiet-empty"><span>База пуста — запустите python -m atlas --discover</span><span>0</span></div>'
-        )
-
         total_daily = len(daily.new_finds) + len(daily.growing)
         latest_obs = _esc(_human_utc_datetime(sys_totals.get("latest_observed_at")))
 
@@ -728,7 +743,12 @@ def create_app(
 
             <section class="section-block" id="sec-catalog" hidden>
               <div class="section-bar"><h2 id="sec-catalog-title">Весь каталог</h2><span id="cnt-catalog">{len(catalog)}</span></div>
-              {catalog_block}
+              <nav class="pager" aria-label="Страницы каталога">
+                <span id="page-info" role="status"></span>
+                <button class="ctrl-btn" type="button" id="page-prev" disabled>← Назад</button>
+                <button class="ctrl-btn" type="button" id="page-next" disabled>Далее →</button>
+              </nav>
+              <ul class="registry" id="list-catalog"></ul>
             </section>
           </main>
         </div>

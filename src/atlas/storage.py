@@ -413,6 +413,7 @@ def fetch_catalog(
             s.observed_url AS html_url,
             s.observed_description AS description,
             s.stars,
+            s.stars - prev.stars AS stars_delta,
             s.pushed_at,
             s.commit_sha,
             ld.last_day,
@@ -427,6 +428,8 @@ def fetch_catalog(
         FROM latest_day AS ld
         JOIN daily_snapshots AS s
             ON s.repo_id = ld.repo_id AND s.obs_day = ld.last_day
+        LEFT JOIN daily_snapshots AS prev
+            ON prev.repo_id = ld.repo_id AND prev.obs_day = date(ld.last_day, '-1 day')
         JOIN public_repositories AS pub ON pub.repo_id = ld.repo_id
         JOIN repositories AS r ON r.repo_id = ld.repo_id
         LEFT JOIN repository_metadata AS m ON m.repo_id = ld.repo_id
