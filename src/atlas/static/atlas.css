@@ -1076,3 +1076,15 @@ footer.site-footer {
     -webkit-box-orient: vertical;
   }
 }
+
+.pager {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 0;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+#page-info { margin-right: auto; font-variant-numeric: tabular-nums; }
+.pager button:disabled { opacity: .45; cursor: default; }

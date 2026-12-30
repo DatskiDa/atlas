@@ -60,6 +60,61 @@
     items.forEach((el) => ul.appendChild(el));
   };
 
+  const list = document.getElementById("list-catalog");
+  const info = document.getElementById("page-info");
+  const prev = document.getElementById("page-prev");
+  const next = document.getElementById("page-next");
+  const count = document.getElementById("cnt-catalog");
+  let page = 1;
+  let pending;
+  let timer;
+
+  async function loadPage(number) {
+    pending?.abort();
+    const request = new AbortController();
+    pending = request;
+    prev.disabled = next.disabled = true;
+    info.textContent = "Загрузка…";
+    list.replaceChildren();
+    count.textContent = "…";
+    const params = new URLSearchParams({
+      page: number, q: searchInput.value, category: activeCat,
+      language: activeLang, sort: sortSelect.value,
+    });
+    try {
+      const response = await fetch("/api/catalog/page?" + params, {
+        method: "POST", signal: request.signal,
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(view === "saved" ? [...saved] : null),
+      });
+      if (!response.ok) throw new Error();
+      const result = await response.json();
+      if (request.signal.aborted) return;
+      page = result.page;
+      list.innerHTML = result.html;
+      count.textContent = result.total;
+      info.textContent = result.total
+        ? `Страница ${page} из ${result.pages} · ${(page - 1) * result.size + 1}–${Math.min(page * result.size, result.total)} из ${result.total}`
+        : "Нет подходящих проектов";
+      prev.disabled = page <= 1;
+      next.disabled = page >= result.pages;
+      syncSaveButtons();
+      if (autoTranslate) runAutoTranslateVisible();
+    } catch {
+      if (request.signal.aborted) return;
+      count.textContent = "—";
+      info.textContent = "Не удалось загрузить страницу. ";
+      const retry = document.createElement("button");
+      retry.className = "ctrl-btn";
+      retry.textContent = "Повторить";
+      retry.onclick = () => loadPage(number);
+      info.append(retry);
+    }
+  }
+
+  prev.onclick = () => loadPage(page - 1);
+  next.onclick = () => loadPage(page + 1);
+
   const applyState = () => {
     const q = (searchInput.value || "").trim().toLowerCase();
     const titles = {
@@ -80,10 +135,12 @@
     const sortMode = sortSelect.value;
     sortList(document.getElementById("list-new"), sortMode);
     sortList(document.getElementById("list-growing"), sortMode);
-    sortList(document.getElementById("list-catalog"), sortMode);
+    clearTimeout(timer);
+    pending?.abort();
+    if (!secCat.hidden) loadPage(1);
 
-    let cNew = 0, cGrow = 0, cCat = 0;
-    document.querySelectorAll(".feed-row").forEach((row) => {
+    let cNew = 0, cGrow = 0;
+    document.querySelectorAll("#list-new .feed-row, #list-growing .feed-row").forEach((row) => {
       const id = Number(row.dataset.repoId);
       const matchQ = !q || (row.dataset.search || "").includes(q);
       const matchCat = !activeCat || (row.dataset.category || "") === activeCat;
@@ -94,12 +151,10 @@
       if (show) {
         if (row.closest("#list-new")) cNew += 1;
         if (row.closest("#list-growing")) cGrow += 1;
-        if (row.closest("#list-catalog")) cCat += 1;
       }
     });
     document.getElementById("cnt-new").textContent = String(cNew);
     document.getElementById("cnt-growing").textContent = String(cGrow);
-    document.getElementById("cnt-catalog").textContent = String(cCat);
     if (typeof runAutoTranslateVisible === "function" && autoTranslate) runAutoTranslateVisible();
   };
 
@@ -127,29 +182,32 @@
     });
   });
 
-  searchInput.addEventListener("input", applyState);
+  document.getElementById("top-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    applyState();
+  });
+  searchInput.addEventListener("input", () => {
+    clearTimeout(timer);
+    pending?.abort();
+    prev.disabled = next.disabled = true;
+    timer = setTimeout(applyState, 200);
+  });
   sortSelect.addEventListener("change", applyState);
 
   // Q24: Bookmarks export (Markdown & JSON)
-  const collectSavedRows = () => {
-    const seen = new Set();
-    const out = [];
-    document.querySelectorAll("#list-catalog .feed-row").forEach((row) => {
-      const id = Number(row.dataset.repoId);
-      if (saved.has(id) && !seen.has(id)) {
-        seen.add(id);
-        out.push({
-          repo_id: id,
-          full_name: row.dataset.fullName,
-          html_url: row.dataset.url,
-          stars: Number(row.dataset.stars),
-          language: row.dataset.language || null,
-          category: row.dataset.category || null,
-        });
-      }
-    });
-    return out;
-  };
+  async function collectSavedRows() {
+    try {
+      const response = await fetch("/api/projects");
+      if (!response.ok) throw new Error();
+      const { projects } = await response.json();
+      return projects.filter(row => saved.has(row.repo_id))
+        .map(({repo_id, full_name, html_url, stars, language, category}) =>
+          ({repo_id, full_name, html_url, stars, language, category}));
+    } catch {
+      info.textContent = "Не удалось экспортировать закладки";
+      return null;
+    }
+  }
 
   const downloadBlob = (filename, content, mime) => {
     const blob = new Blob([content], { type: mime });
@@ -161,12 +219,15 @@
     URL.revokeObjectURL(url);
   };
 
-  document.getElementById("export-json").addEventListener("click", () => {
-    downloadBlob("atlas-bookmarks.json", JSON.stringify(collectSavedRows(), null, 2), "application/json");
+  document.getElementById("export-json").addEventListener("click", async () => {
+    const items = await collectSavedRows();
+    if (!items) return;
+    downloadBlob("atlas-bookmarks.json", JSON.stringify(items, null, 2), "application/json");
   });
 
-  document.getElementById("export-md").addEventListener("click", () => {
-    const items = collectSavedRows();
+  document.getElementById("export-md").addEventListener("click", async () => {
+    const items = await collectSavedRows();
+    if (!items) return;
     const lines = ["# Закладки Atlas", ""];
     items.forEach((it) => lines.push(`- [${it.full_name}](${it.html_url}) — ★ ${it.stars}${it.language ? " · " + it.language : ""}`));
     downloadBlob("atlas-bookmarks.md", lines.join("\n"), "text/markdown");
@@ -351,7 +412,7 @@
       else saved.add(id);
       persistSaved(saved);
       syncSaveButtons();
-      if (view === "saved") applyState();
+      if (view === "saved") loadPage(page);
       return;
     }
     if (ev.target.closest(".js-ext-link")) return;
@@ -417,7 +478,7 @@
         descEl.textContent = row.dataset.descRu;
         continue;
       }
-      if (row.hidden || row.closest("section")?.hidden) continue;
+      if (!row.isConnected || row.hidden || row.closest("section")?.hidden) continue;
       const id = Number(row.dataset.repoId);
       if (inFlight.has(id)) continue;
       inFlight.add(id);

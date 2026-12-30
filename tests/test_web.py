@@ -52,6 +52,31 @@ def _make_raw(
 
 @unittest.skipUnless(HAS_FASTAPI, "FastAPI/httpx not installed")
 class TestStage6Web(unittest.TestCase):
+    def test_catalog_pages(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "catalog.db"
+            self._seed_db(db)
+            with TestClient(create_app(db)) as client:
+                url = "/api/catalog/page?size=1"
+                first = client.post(url).json()
+                self.assertEqual((first["total"], first["pages"]), (2, 2))
+                self.assertIn("org/self-hosted-app", first["html"])
+                self.assertNotIn("org/alpha-ai", first["html"])
+                last = client.post(url + "&page=99").json()
+                self.assertEqual(last["page"], 2)
+                self.assertIn("org/alpha-ai", last["html"])
+                self.assertNotIn("<script>alert(1)</script>", last["html"])
+                self.assertIn("org/alpha-ai", client.post(url + "&sort=delta").json()["html"])
+                for query in ("&language=Python", "&q=alpha", "&category=ai"):
+                    result = client.post(url + query).json()
+                    self.assertEqual(result["total"], 1)
+                    self.assertIn("org/alpha-ai", result["html"])
+                self.assertEqual(client.post(url, json=[]).json()["total"], 0)
+                self.assertEqual(client.post(url, json=[1, 1]).json()["total"], 1)
+                for invalid in ("&page=0", "&sort=bad", "&page=-1"):
+                    self.assertEqual(client.post(url + invalid).status_code, 422)
+                self.assertEqual(client.post("/api/catalog/page?size=101").status_code, 422)
+
     def test_static_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             with TestClient(create_app(Path(tmp) / "atlas.db")) as client:
