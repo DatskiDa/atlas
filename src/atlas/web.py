@@ -9,7 +9,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import asdict
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Literal
 
@@ -244,7 +244,7 @@ def _render_shell(title: str, topbar_right: str, main_html: str, footer_meta: st
     <div class="topbar-inner">
       <div style="display:flex;align-items:center;gap:0.65rem;flex-shrink:0;">
         <a class="brand" href="/">Atlas</a>
-        <button type="button" class="ctrl-btn" id="auto-translate-toggle" aria-pressed="false" title="Автоперевод описаний на русский">RU: Выкл</button>
+        <button {"hidden" if title == "Atlas Monitor" else ""} type="button" class="ctrl-btn" id="auto-translate-toggle" aria-pressed="false" title="Автоперевод описаний на русский">RU: Выкл</button>
       </div>
       <div class="topbar-controls">
         {topbar_right}
@@ -272,7 +272,7 @@ def _render_shell(title: str, topbar_right: str, main_html: str, footer_meta: st
   <footer class="site-footer">
     <div class="footer-inner">
       <span>Atlas · SQLite read-only {footer_meta}</span>
-      <span><a href="/status">Статус базы</a> · <a href="/api/feed">JSON API</a> · <a href="/docs">OpenAPI</a></span>
+      <span><a href="/monitor">Atlas Monitor</a> · <a href="/api/feed">JSON API</a> · <a href="/docs">OpenAPI</a></span>
     </div>
   </footer>
   <script src="/static/theme.js"></script>
@@ -417,6 +417,69 @@ def _render_row_html(item: dict[str, Any], *, section_kind: str = "catalog", tar
     </li>"""
 
 
+def _render_monitor(st: dict[str, Any]) -> str:
+    public = st["totals"]["public_repositories"]
+    fresh = st["fresh"]
+    pct = st["success_pct"]
+    success = f"{pct:g}% · {st['successes']} из {st['finished']}" if pct is not None else "Нет замера"
+    growth = st["growth"]
+    today = growth[-1] if growth and growth[-1]["day"] == st["day"] else {}
+    peak = growth[-1]["total"] if growth else 1
+    bars = "".join(
+        f'<div class="growth-day" title="{r["day"]} · всего {r["total"]} · новых {r["added"]} · обновлено {r["updated"]}">'
+        f'<span>{_fmt_int(r["total"])}</span>'
+        f'<div class="growth-track"><div style="--share:{100*r["total"]/peak:.2f}%"></div></div>'
+        f'<span>{r["day"][8:]}.{r["day"][5:7]}</span></div>'
+        for r in growth
+    ) or "Пока нет снимков"
+    stages = {"discovery": "Поиск", "refresh": "Обновление", "publish": "Публикация"}
+    attempts = []
+    for run in st["attempts"]:
+        code = run["exit_code"]
+        state = {0: "Успешно", 2: "Частично", None: "В работе"}.get(code, "Ошибка")
+        if run["overdue"]:
+            state = "Нет завершения"
+        duration = f'{run["duration_ms"]/1000:.1f} с' if run["duration_ms"] is not None else "—"
+        attempts.append(f"""<tr>
+          <td data-label="Начало UTC">{_esc(run['started_at'])}</td>
+          <td data-label="Этап">{_esc(stages.get(run['stage']))}</td>
+          <td data-label="Длительность">{duration}</td>
+          <td data-label="Результат">{state}</td></tr>""")
+    history = "".join(attempts) or '<tr><td colspan="4">История появится после следующего ежедневного сбора.</td></tr>'
+
+    def quota(name):
+        value = st["quotas"].get(name)
+        if not value:
+            return "Нет замера"
+        if value["Reset"] <= datetime.now(timezone.utc).timestamp():
+            return "Замер устарел"
+        return f'{_fmt_int(value["Remaining"])} из {_fmt_int(value["Limit"])}'
+
+    cells = [
+        ("Снимки сегодня", f"{_fmt_int(fresh)} из {_fmt_int(public)}"),
+        ("Без снимка", _fmt_int(public - fresh)),
+        ("Новых проектов", _fmt_int(today.get("added", 0))),
+        ("Обновлено", _fmt_int(today.get("updated", 0))),
+        ("Успешные сборы", success),
+        ("Последний снимок", _human_utc_datetime(st["latest_snapshot"])),
+        ("GitHub · основные", quota("core")),
+        ("GitHub · поиск", quota("search")),
+    ]
+    metrics = "".join(
+        f'<div class="meta-cell"><div class="meta-label">{key}</div><div class="meta-val">{_esc(value)}</div></div>'
+        for key, value in cells
+    )
+    return f"""
+      <div class="meta-grid meta-grid-4">{metrics}</div>
+      <div class="section-bar"><h2>Рост базы</h2><span>Все проекты, включая скрытые</span></div>
+      <div class="chart-panel growth-chart{" short-history" if len(growth) <= 5 else ""}">{bars}</div>
+      <div class="section-bar"><h2>Ежедневные сборы</h2><span>Последние 30 попыток</span></div>
+      <div class="table-wrapper"><table class="data-table">
+        <thead><tr><th>Начало UTC</th><th>Последний этап</th><th>Длительность</th><th>Результат</th></tr></thead>
+        <tbody>{history}</tbody>
+      </table></div>"""
+
+
 def create_app(
     db_path: Path | str = DEFAULT_DB_PATH,
     *,
@@ -440,11 +503,13 @@ def create_app(
         finally:
             conn.close()
 
+    @app.get("/api/monitor")
     @app.get("/api/status")
     def api_status() -> dict[str, Any]:
         conn = _open_conn()
         try:
-            return storage.fetch_system_status(conn)
+            conn.execute("BEGIN")
+            return {**storage.fetch_system_status(conn), **storage.monitor_stats(conn)}
         finally:
             conn.close()
 
@@ -684,7 +749,7 @@ def create_app(
                 <li><button type="button" class="nav-item js-view" data-view="growing" aria-pressed="false"><span>Растущие</span><span class="nav-count">{len(daily.growing)}</span></button></li>
                 <li><button type="button" class="nav-item js-view" data-view="catalog" aria-pressed="false"><span>Весь каталог</span><span class="nav-count">{catalog_total}</span></button></li>
                 <li><button type="button" class="nav-item js-view" data-view="saved" aria-pressed="false"><span>Закладки</span><span class="nav-count" id="saved-count">0</span></button></li>
-                <li><a class="nav-item" href="/status"><span>Статус базы</span><span class="nav-count">{sys_totals['runs']}</span></a></li>
+                <li><a class="nav-item" href="/monitor"><span>Atlas Monitor</span><span class="nav-count">{sys_totals['runs']}</span></a></li>
               </ul>
             </div>
 
@@ -856,15 +921,12 @@ def create_app(
         """
         return _render_shell(str(detail["full_name"]), topbar_right, main_html)
 
+    @app.get("/monitor", response_class=HTMLResponse)
     @app.get("/status", response_class=HTMLResponse)
     def status_page() -> str:
-        conn = _open_conn()
-        try:
-            st = storage.fetch_system_status(conn)
-        finally:
-            conn.close()
-
+        st = api_status()
         totals = st["totals"]
+        monitor_html = _render_monitor(st)
         runs_rows = "".join(
             f"""<tr>
               <td data-label="Время UTC">{_esc(r['observed_at'])}</td>
@@ -901,20 +963,22 @@ def create_app(
         main_html = f"""
         <main id="main-content" tabindex="-1" style="max-width:1040px;width:100%;margin-inline:auto;padding:1.5rem 1.25rem;flex:1;">
           <div class="content-head">
-            <h1>Статус базы SQLite <span class="day-summary">последний снимок: {_esc(totals['latest_observed_at'])}</span></h1>
+            <h1>Atlas Monitor <span class="day-summary">{st['day']} · UTC</span></h1>
+            <a class="ctrl-btn" href="/monitor">Обновить</a>
           </div>
-
+          {monitor_html}
+          <div class="section-bar"><h2>Статус базы SQLite</h2></div>
           <div class="meta-grid meta-grid-4">
             <div class="meta-cell"><div class="meta-label">Публичных проектов</div><div class="meta-val">{_fmt_int(totals['public_repositories'])}</div></div>
             <div class="meta-cell"><div class="meta-label">Снимков звёзд</div><div class="meta-val">{_fmt_int(totals['snapshots'])}</div></div>
-            <div class="meta-cell"><div class="meta-label">Запусков (runs)</div><div class="meta-val">{_fmt_int(totals['runs'])}</div></div>
+            <div class="meta-cell"><div class="meta-label">Пакетов</div><div class="meta-val">{_fmt_int(totals['runs'])}</div></div>
             <div class="meta-cell"><div class="meta-label">Отчётов проверок</div><div class="meta-val">{_fmt_int(totals['security_reports'])}</div></div>
           </div>
 
-          <div class="section-bar"><h2>Последние запуски</h2><span>{len(st['recent_runs'])}</span></div>
+          <div class="section-bar"><h2>Последние пакеты</h2><span>{len(st['recent_runs'])}</span></div>
           <div tabindex="0" role="region" aria-labelledby="runs-cap" class="table-wrapper">
             <table class="data-table">
-              <caption id="runs-cap">Журнал загрузок runs (UTC)</caption>
+              <caption id="runs-cap">Загрузка и валидация · UTC</caption>
               <thead>
                 <tr>
                   <th scope="col">Время UTC</th>
@@ -962,6 +1026,6 @@ def create_app(
           </div>
         </main>
         """
-        return _render_shell("Статус базы", topbar_right, main_html)
+        return _render_shell("Atlas Monitor", topbar_right, main_html)
 
     return app

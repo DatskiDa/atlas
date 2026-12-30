@@ -10,6 +10,35 @@ from atlas import daily, storage
 
 class DailyTests(unittest.TestCase):
     @patch("atlas.daily.cli.main")
+    def test_monitor_records_failure_and_retry(self, command):
+        from voyager.github import _observe_quota
+
+        def blocked(args):
+            _observe_quota({"X-RateLimit-Resource": "search", "X-RateLimit-Limit": "30",
+                            "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1234"})
+            return 2
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "test.db"
+            command.side_effect = blocked
+            self.assertEqual(daily.monitored_collect(db, 10, 0), 2)
+            command.side_effect = [0, 0]
+            self.assertEqual(daily.monitored_collect(db, 10, 0), 0)
+            conn = storage.connect(db)
+            try:
+                stats = storage.monitor_stats(conn)
+                self.assertEqual(stats["success_pct"], 50)
+                self.assertEqual(stats["quotas"]["search"]["Remaining"], 0)
+                self.assertEqual([a["stage"] for a in stats["attempts"]], ["publish", "discovery"])
+                self.assertTrue(all(a["duration_ms"] >= 0 for a in stats["attempts"]))
+                conn.execute("INSERT INTO feed_editions(feed_date) VALUES (date('now'))")
+                conn.commit()
+                self.assertEqual(daily.monitored_collect(db, 10, 0), 0)
+                self.assertEqual(storage.monitor_stats(conn)["finished"], 2)
+            finally:
+                conn.close()
+
+    @patch("atlas.daily.cli.main")
     def test_published_day_skips_network(self, command):
         with tempfile.TemporaryDirectory() as tmp:
             db = Path(tmp) / "test.db"

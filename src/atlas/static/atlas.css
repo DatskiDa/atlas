@@ -1088,3 +1088,35 @@ footer.site-footer {
 }
 #page-info { margin-right: auto; font-variant-numeric: tabular-nums; }
 .pager button:disabled { opacity: .45; cursor: default; }
+
+.growth-chart {
+  display: flex;
+  overflow-x: auto;
+  gap: 10px;
+  font: 0.75rem var(--mono);
+  color: var(--ink-secondary);
+}
+.growth-day { flex: 1 0 46px; text-align: center; }
+.growth-track {
+  height: 96px;
+  background: var(--surface-subtle);
+  margin: 6px auto;
+  border-radius: 3px;
+  display: flex;
+  align-items: flex-end;
+  max-width: 76px;
+}
+.growth-track > div { height: var(--share); width: 100%; background: var(--accent); border-radius: 3px; min-height: 2px; }
+
+.growth-chart.short-history { display: grid; }
+.short-history .growth-day {
+  display: grid;
+  grid-template-columns: 5ch 1fr 8ch;
+  align-items: center;
+  gap: 14px;
+  text-align: right;
+}
+.short-history .growth-day > :first-child { order: 2; }
+.short-history .growth-day > :last-child { order: -1; }
+.short-history .growth-track { max-width: none; height: 10px; margin: 0; }
+.short-history .growth-track > div { width: var(--share); height: 100%; }

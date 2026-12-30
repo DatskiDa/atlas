@@ -590,6 +590,44 @@ def save_description_translation(
         )
 
 
+def monitor_stats(conn: sqlite3.Connection) -> dict[str, object]:
+    """Aggregate distinct projects by UTC day, including historical snapshots."""
+    today, fresh, latest = conn.execute("""
+        SELECT date('now'), COUNT(DISTINCT CASE WHEN u.observed_at >= date('now')
+            AND u.observed_at < date('now', '+1 day') AND p.repo_id IS NOT NULL THEN s.repo_id END),
+            MAX(u.observed_at)
+        FROM snapshots s JOIN runs u USING(run_id)
+        LEFT JOIN public_repositories p USING(repo_id)
+    """).fetchone()
+    growth = [dict(row) for row in conn.execute("""
+        WITH days AS (
+            SELECT DISTINCT repo_id, substr(observed_at, 1, 10) AS day
+            FROM snapshots JOIN runs USING(run_id)
+        ), seen AS (
+            SELECT day, day = MIN(day) OVER (PARTITION BY repo_id) AS first_day FROM days
+        )
+        SELECT day, SUM(first_day) AS added, COUNT(*) - SUM(first_day) AS updated,
+               SUM(SUM(first_day)) OVER (ORDER BY day) AS total
+        FROM seen GROUP BY day ORDER BY day DESC LIMIT 30
+    """)]
+    attempts = []
+    quotas = {}
+    for row in conn.execute("""
+        SELECT *, (exit_code IS NULL AND datetime(started_at, '+2 hours') < datetime('now'))
+            AS overdue FROM daily_attempts ORDER BY id DESC LIMIT 30
+    """):
+        item = dict(row)
+        for name, values in json.loads(item.pop("quotas")).items():
+            quotas.setdefault(name, values)
+        attempts.append(item)
+    finished = [a for a in attempts if a["exit_code"] is not None or a["overdue"]]
+    successes = sum(a["exit_code"] == 0 for a in finished)
+    return {"day": today, "fresh": fresh, "latest_snapshot": latest,
+            "growth": growth[::-1], "attempts": attempts, "quotas": quotas,
+            "finished": len(finished), "successes": successes,
+            "success_pct": round(successes * 100 / len(finished), 1) if finished else None}
+
+
 def fetch_system_status(conn: sqlite3.Connection) -> dict[str, object]:
     """Return read-only operational telemetry for the Atlas SQLite database."""
     repos_count = conn.execute("SELECT COUNT(*) FROM repositories").fetchone()[0]

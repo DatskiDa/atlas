@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable
 
@@ -90,6 +91,25 @@ def _build_headers() -> dict[str, str]:
     return headers
 
 
+# Only the scheduler subscribes. Never retain request headers or credentials.
+quota_observer: ContextVar[Callable | None] = ContextVar("quota_observer", default=None)
+
+
+def _observe_quota(headers):
+    observer = quota_observer.get()
+    if observer is None or headers is None:
+        return
+    resource = headers.get("X-RateLimit-Resource")
+    if resource not in ("core", "search"):
+        return
+    try:
+        values = {key: int(headers.get("X-RateLimit-" + key))
+                  for key in ("Limit", "Remaining", "Reset")}
+    except (TypeError, ValueError):
+        return
+    observer(resource, values)
+
+
 def _get_json(
     url: str,
     timeout: float = 15.0,
@@ -105,8 +125,10 @@ def _get_json(
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 status = getattr(response, "status", 200)
+                _observe_quota(getattr(response, "headers", None))
                 body = response.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
+            _observe_quota(exc.headers)
             if exc.code == 429 or (exc.code == 403 and _is_rate_limit_403(exc)):
                 retry_after = _parse_retry_after(getattr(exc, "headers", None))
                 wait_hint = f" Повторить через {int(retry_after)} с." if retry_after is not None else ""

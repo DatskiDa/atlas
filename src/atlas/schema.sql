@@ -115,3 +115,12 @@ CREATE TABLE IF NOT EXISTS feed_items (
     UNIQUE (feed_date, repo_id),
     FOREIGN KEY (repo_id, run_id) REFERENCES snapshots(repo_id, run_id)
 );
+
+CREATE TABLE IF NOT EXISTS daily_attempts (
+    id INTEGER PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    duration_ms INTEGER,
+    exit_code INTEGER,
+    stage TEXT NOT NULL,
+    quotas TEXT NOT NULL DEFAULT '{}'
+);
