@@ -77,6 +77,49 @@ class TestStage6Web(unittest.TestCase):
                     self.assertEqual(client.post(url + invalid).status_code, 422)
                 self.assertEqual(client.post("/api/catalog/page?size=101").status_code, 422)
 
+    def test_catalog_excludes_before_count_and_offset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "catalog.db"
+            self._seed_db(db)
+            conn = storage.connect(db)
+            try:
+                def report(key, status, scope="requirements.txt"):
+                    security.save_security_report(conn, security.SecurityReport(
+                        key, 1, "a" * 40, "dependencies", "2026-12-29T14:00:00Z",
+                        scope, status, key,
+                    ))
+
+                report("blocked", "critical")
+                report("other", "no_findings", "other.txt")
+                report("failed", "error")
+                rows, total, page, pages = storage.catalog_page(conn, sort="delta", size=1)
+                self.assertEqual((total, page, pages), (1, 1, 1))
+                self.assertEqual(rows[0]["repo_id"], 2)
+                self.assertEqual(storage.catalog_counts(conn)[0], 1)
+                report("cleared", "no_findings")
+                self.assertEqual(storage.catalog_counts(conn)[0], 2)
+                self.assertEqual(storage.catalog_page(conn, sort="delta", size=1)[0][0]["repo_id"], 1)
+            finally:
+                conn.close()
+
+    def test_catalog_ties_and_literal_unicode_search(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "catalog.db"
+            self._seed_db(db)
+            conn = storage.connect(db)
+            try:
+                conn.execute("UPDATE snapshots SET stars=10")
+                conn.execute("UPDATE snapshots SET observed_description='Пример_100%' WHERE repo_id=2")
+                for page in (1, 2):
+                    rows, total, _, _ = storage.catalog_page(conn, size=1, page=page)
+                    self.assertEqual(total, 2)
+                    self.assertEqual([r["repo_id"] for r in rows], [page])
+                for query in ("ПРИМЕР", "%", "_100%", "пример_100%"):
+                    rows = storage.catalog_page(conn, query=query, size=1)[0]
+                    self.assertEqual([r["repo_id"] for r in rows], [2])
+            finally:
+                conn.close()
+
     def test_static_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             with TestClient(create_app(Path(tmp) / "atlas.db")) as client:
