@@ -58,11 +58,6 @@ _STAR_SVG = (
     "</svg>"
 )
 
-_REPO_SVG = (
-    '<svg class="repo-icon" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">'
-    '<path d="M2 2.5A2.5 2.5 0 0 1 4.5 0h8.75a.75.75 0 0 1 .75.75v12.5a.75.75 0 0 1-.75.75h-2.5a.75.75 0 0 1 0-1.5h1.75v-2h-8a1 1 0 0 0-.714 1.7.75.75 0 1 1-1.072 1.05A2.495 2.495 0 0 1 2 11.5Zm10.5-1h-8a1 1 0 0 0-1 1v6.708A2.486 2.486 0 0 1 4.5 9h8ZM5 12.25a.25.25 0 0 1 .25-.25h3.5a.25.25 0 0 1 .25.25v3.25a.25.25 0 0 1-.4.2l-1.45-1.087a.249.249 0 0 0-.3 0L5.4 15.7a.25.25 0 0 1-.4-.2Z"/>'
-    "</svg>"
-)
 
 _CLOSE_SVG = (
     '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" '
@@ -167,12 +162,12 @@ def translate_text_to_ru(text: str, timeout: float = 10.0) -> str:
     return translated
 
 
-def _short_ru_date(iso_day: str | None) -> str:
+def _short_ru_date(iso_day: str | None, *, year: bool = False) -> str:
     if not iso_day or len(iso_day) < 10:
         return "—"
     try:
         dt = datetime.strptime(iso_day[:10], "%Y-%m-%d")
-        return f"{dt.day} {_MONTHS_RU[dt.month]}"
+        return f"{dt.day} {_MONTHS_RU[dt.month]}" + (f" {dt.year}" if year else "")
     except ValueError:
         return iso_day[:10]
 
@@ -243,8 +238,8 @@ def _render_shell(title: str, topbar_right: str, main_html: str, footer_meta: st
   <header class="topbar">
     <div class="topbar-inner">
       <div style="display:flex;align-items:center;gap:0.65rem;flex-shrink:0;">
-        <a class="brand" href="/">Atlas</a>
-        <button {"hidden" if title == "Atlas Monitor" else ""} type="button" class="ctrl-btn" id="auto-translate-toggle" aria-pressed="false" title="Автоперевод описаний на русский">RU: Выкл</button>
+        <a class="brand" href="/"><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M2 6l8-3 8 3 8-3v19l-8 3-8-3-8 3zM10 3v19m8-16v19"/><path d="M5 17l5-6 8 4 5-6"/></svg>Atlas</a>
+        <button {"hidden" if title != "Лента" else ""} type="button" class="ctrl-btn" id="auto-translate-toggle" aria-pressed="false" title="Автоперевод описаний на русский">Перевод</button>
       </div>
       <div class="topbar-controls">
         {topbar_right}
@@ -284,22 +279,32 @@ def _render_sparkline(history: list[dict[str, Any]]) -> str:
     if len(history) < 2:
         return (
             '<div class="quiet-empty" style="margin-bottom:1rem;">'
-            "<span>График роста появится после накопления минимум 2 календарных дней UTC.</span>"
+            "<span>Для графика нужны снимки за два разных дня</span>"
             f"<span>Снимков: {len(history)}</span></div>"
         )
     values = [int(h["stars"]) for h in history]
     min_v, max_v = min(values), max(values)
     span = max(1, max_v - min_v)
-    width, height, pad_l, pad_r, pad_y = 640, 148, 56, 18, 22
+    width, height, pad_l, pad_r, pad_y = 640, 148, 76, 20, 24
     plot_w = width - pad_l - pad_r
     plot_h = height - 2 * pad_y
-    step_x = plot_w / max(1, len(values) - 1)
+    dates = [datetime.fromisoformat(str(h["obs_day"])) for h in history]
+    step_x = plot_w / max(1, (dates[-1] - dates[0]).days)
     coords: list[tuple[float, float]] = []
     for idx, val in enumerate(values):
-        x = pad_l + idx * step_x
+        x = pad_l + (dates[idx] - dates[0]).days * step_x
         y = height - pad_y - ((val - min_v) / span) * plot_h
         coords.append((x, y))
     polyline = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords)
+    segments = []
+    for idx, point in enumerate(polyline.split()):
+        if not idx or (dates[idx] - dates[idx - 1]).days > 1:
+            segments.append([])
+        segments[-1].append(point)
+    lines = "".join(
+        f'<polyline fill="none" stroke="var(--accent)" stroke-width="2" points="{" ".join(segment)}"/>'
+        for segment in segments
+    )
     dots = "".join(
         f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" fill="var(--ink)"/>'
         for x, y in coords
@@ -312,11 +317,12 @@ def _render_sparkline(history: list[dict[str, Any]]) -> str:
            viewBox="0 0 {width} {height}" width="100%" height="148">
         <line x1="{pad_l}" y1="{pad_y}" x2="{width - pad_r}" y2="{pad_y}" stroke="var(--border)" stroke-dasharray="3 3"/>
         <line x1="{pad_l}" y1="{height - pad_y}" x2="{width - pad_r}" y2="{height - pad_y}" stroke="var(--border)"/>
-        <text x="{pad_l - 8}" y="{pad_y + 4}" text-anchor="end" fill="var(--muted)" font-size="10" font-family="monospace">{_fmt_int(max_v)}</text>
-        <text x="{pad_l - 8}" y="{height - pad_y + 4}" text-anchor="end" fill="var(--muted)" font-size="10" font-family="monospace">{_fmt_int(min_v)}</text>
-        <text x="{pad_l}" y="{height - 4}" text-anchor="start" fill="var(--muted)" font-size="10" font-family="monospace">{first_day}</text>
-        <text x="{width - pad_r}" y="{height - 4}" text-anchor="end" fill="var(--muted)" font-size="10" font-family="monospace">{last_day}</text>
-        <polyline fill="none" stroke="var(--accent)" stroke-width="2" points="{polyline}" />
+        <text x="{pad_l - 8}" y="{pad_y + 4}" text-anchor="end" fill="var(--muted)" font-size="12" font-family="monospace">{_fmt_int(max_v)}</text>
+        <text x="{pad_l - 8}" y="{height - pad_y + 4}" text-anchor="end" fill="var(--muted)" font-size="12" font-family="monospace">{_fmt_int(min_v)}</text>
+        <text x="{pad_l}" y="{height - 4}" text-anchor="start" fill="var(--muted)" font-size="12" font-family="monospace">{first_day}</text>
+        <text x="{width - pad_r}" y="{height - 4}" text-anchor="end" fill="var(--muted)" font-size="12" font-family="monospace">{last_day}</text>
+        {lines}
+        <path d="M{coords[-1][0]} {pad_y-8}v{plot_h+16}" stroke="var(--accent)" stroke-dasharray="2 3"/>
         {dots}
       </svg>
     </div>"""
@@ -347,7 +353,7 @@ def _render_row_html(item: dict[str, Any], *, section_kind: str = "catalog", tar
     # Q16: Short technical reason badge in row
     reason_badge = ""
     if section_kind == "new":
-        reason_badge = f'<span class="reason-badge">Новый · {_esc(_short_ru_date(target_date))}</span>'
+        reason_badge = f'<span class="reason-badge">Впервые · {_esc(_short_ru_date(target_date))}</span>'
     elif section_kind == "growing" and delta is not None:
         reason_badge = f'<span class="reason-badge">+{delta_val} ★ / 24ч</span>'
 
@@ -392,14 +398,13 @@ def _render_row_html(item: dict[str, Any], *, section_kind: str = "catalog", tar
         data-search="{search_blob}">
       <div class="row-line1">
         <div class="row-meta-left">
-          {_REPO_SVG}
           <h3 class="repo-title"><a class="js-repo-link" href="/project/{repo_id}">{title_inner}</a></h3>
-          {reason_badge}
-          {cat_html}
+          <div class="row-facts">{cat_html}
           {lang_html}
-          <span class="{sec_cls}"><span class="sec-dot" aria-hidden="true"></span>{_esc(sec_short)}</span>
+          <span class="{sec_cls}"><span class="sec-dot" aria-hidden="true"></span>{_esc(sec_short)}</span></div>
         </div>
         <div class="row-meta-right">
+          {reason_badge}
           <span class="stars-num">{_STAR_SVG}{stars_fmt}</span>
           <button type="button" class="icon-btn is-save js-save-btn"
                   data-repo-id="{repo_id}"
@@ -470,7 +475,8 @@ def _render_monitor(st: dict[str, Any]) -> str:
         for key, value in cells
     )
     return f"""
-      <div class="meta-grid meta-grid-4">{metrics}</div>
+      <div class="meta-grid meta-grid-4 monitor-meta">{metrics}</div>
+      <div class="coverage" role="img" aria-label="Со снимком {fresh} из {public}"><span style="width:{100*fresh/max(public,1):.3f}%"></span></div>
       <div class="section-bar"><h2>Рост базы</h2><span>Все проекты, включая скрытые</span></div>
       <div class="chart-panel growth-chart{" short-history" if len(growth) <= 5 else ""}">{bars}</div>
       <div class="section-bar"><h2>Ежедневные сборы</h2><span>Последние 30 попыток</span></div>
@@ -655,7 +661,7 @@ def create_app(
             conn.close()
 
         date_options = "".join(
-            f'<option value="{_esc(d)}"{" selected" if d == effective_date else ""}>{_esc(d)}</option>'
+            f'<option value="{_esc(d)}"{" selected" if d == effective_date else ""}>{_esc(_short_ru_date(d, year=True))}</option>'
             for d in dates
         ) or '<option value="">Нет дат</option>'
 
@@ -665,7 +671,7 @@ def create_app(
           <div class="search-box">
             {_SEARCH_SVG}
             <input id="search-input" name="q" type="search" value="{_esc(q or '', fallback='')}"
-                   placeholder="Поиск проектов...">
+                   placeholder="Поиск проектов">
             <kbd class="kbd-hint" aria-hidden="true">/</kbd>
           </div>
           <label for="date-select" class="visually-hidden">День UTC</label>
@@ -684,7 +690,7 @@ def create_app(
         cat_nav_html = (
             f'<li><button type="button" class="nav-item js-cat" data-cat="" '
             f'aria-pressed="{"true" if not active_cat else "false"}">'
-            f'<span>Все категории</span><span class="nav-count">{catalog_total}</span></button></li>'
+            f'<span>Все категории</span><span class="nav-count">{_fmt_int(catalog_total)}</span></button></li>'
             + "".join(
                 f'<li><button type="button" class="nav-item js-cat" data-cat="{_esc(c)}" '
                 f'aria-pressed="{"true" if active_cat == c else "false"}">'
@@ -696,7 +702,7 @@ def create_app(
 
         lang_nav_html = (
             '<li><button type="button" class="nav-item js-lang" data-lang="" aria-pressed="true">'
-            f'<span>Все языки</span><span class="nav-count">{catalog_total}</span></button></li>'
+            f'<span>Все языки</span><span class="nav-count">{_fmt_int(catalog_total)}</span></button></li>'
             + "".join(
                 f'<li><button type="button" class="nav-item js-lang" data-lang="{_esc(lg)}" aria-pressed="false">'
                 f'<span class="nav-left"><span class="lang-dot" style="background:{_LANG_COLORS.get(lg.lower(), "#888")}" aria-hidden="true"></span>{_esc(lg)}</span>'
@@ -738,16 +744,17 @@ def create_app(
 
         main_html = f"""
         <div class="workspace">
-          <aside class="sidebar" aria-label="Навигация и фильтры">
+          <button id="filter-toggle" type="button" class="ctrl-btn" aria-expanded="false" aria-controls="filters">Разделы и фильтры {chevron_svg}</button>
+          <aside id="filters" class="sidebar" aria-label="Навигация и фильтры">
             <div class="sidebar-section">
               <button type="button" class="nav-group-toggle js-group-toggle" data-group="views" aria-expanded="true" aria-controls="group-views">
-                <span>Представления</span>{chevron_svg}
+                <span>Разделы</span>{chevron_svg}
               </button>
               <ul class="nav-list" id="group-views">
                 <li><button type="button" class="nav-item js-view" data-view="overview" aria-pressed="true"><span>Обзор дня</span><span class="nav-count">{total_daily}</span></button></li>
                 <li><button type="button" class="nav-item js-view" data-view="new" aria-pressed="false"><span>Новые находки</span><span class="nav-count">{len(daily.new_finds)}</span></button></li>
                 <li><button type="button" class="nav-item js-view" data-view="growing" aria-pressed="false"><span>Растущие</span><span class="nav-count">{len(daily.growing)}</span></button></li>
-                <li><button type="button" class="nav-item js-view" data-view="catalog" aria-pressed="false"><span>Весь каталог</span><span class="nav-count">{catalog_total}</span></button></li>
+                <li><button type="button" class="nav-item js-view" data-view="catalog" aria-pressed="false"><span>Весь каталог</span><span class="nav-count">{_fmt_int(catalog_total)}</span></button></li>
                 <li><button type="button" class="nav-item js-view" data-view="saved" aria-pressed="false"><span>Закладки</span><span class="nav-count" id="saved-count">0</span></button></li>
                 <li><a class="nav-item" href="/monitor"><span>Atlas Monitor</span><span class="nav-count">{sys_totals['runs']}</span></a></li>
               </ul>
@@ -772,7 +779,7 @@ def create_app(
             <div class="content-head">
               <h1>
                 <span id="view-title">Обзор дня</span>
-                <span class="day-summary">{_esc(daily.target_date)} · <span id="visible-summary">{catalog_total} в базе</span></span>
+                <span class="day-summary">{_esc(_short_ru_date(daily.target_date))} · <span id="visible-summary">{_fmt_int(catalog_total)} в каталоге</span></span>
               </h1>
               <div class="head-actions" id="saved-export-bar" hidden>
                 <button type="button" class="ctrl-btn" id="export-md">Экспорт Markdown</button>
@@ -791,7 +798,7 @@ def create_app(
             </section>
 
             <section class="section-block" id="sec-catalog" hidden>
-              <div class="section-bar"><h2 id="sec-catalog-title">Весь каталог</h2><span id="cnt-catalog">{catalog_total}</span></div>
+              <div class="section-bar"><h2 id="sec-catalog-title">Весь каталог</h2><span id="cnt-catalog">{_fmt_int(catalog_total)}</span></div>
               <nav class="pager" aria-label="Страницы каталога">
                 <span id="page-info" role="status"></span>
                 <button class="ctrl-btn" type="button" id="page-prev" disabled>← Назад</button>
@@ -839,10 +846,10 @@ def create_app(
 
         history_rows = "".join(
             f"""<tr>
-              <td data-label="День UTC">{_esc(h['obs_day'])}</td>
+              <td data-label="День UTC">{_esc(_short_ru_date(h['obs_day'], year=True))}</td>
               <td data-label="Звёзды">{_fmt_int(h['stars'])}</td>
               <td data-label="Имя на дату">{_esc(h['observed_full_name'])}</td>
-              <td data-label="Обновление кода">{_esc(h['pushed_at'])}</td>
+              <td data-label="Обновление кода">{_esc(_human_utc_datetime(h['pushed_at']))}</td>
             </tr>"""
             for h in history_list
         )
@@ -862,22 +869,22 @@ def create_app(
         topbar_right = f'<a class="ctrl-btn" href="/">← К ленте</a><a class="ctrl-btn" href="{_esc(detail["html_url"])}" target="_blank" rel="noopener noreferrer">GitHub {_EXT_SVG}</a>'
 
         main_html = f"""
-        <main id="main-content" tabindex="-1" style="max-width:960px;width:100%;margin-inline:auto;padding:1.5rem 1.25rem;flex:1;">
+        <main id="main-content" tabindex="-1" style="max-width:1120px;width:100%;margin-inline:auto;padding:1.5rem 1.25rem;flex:1;">
           <div class="content-head" style="margin-bottom:0.4rem;">
-            <h1 style="font-size:1.35rem;">{full_name}</h1>
+            <h1 class="project-title">{full_name}</h1>
             <button type="button" class="ctrl-btn js-save-btn" data-repo-id="{repo_id}" aria-pressed="false">
               {_BOOKMARK_SVG}<span class="js-save-text">В закладки</span>
             </button>
           </div>
           <p style="margin:0 0 1.25rem;color:var(--ink-secondary);font-size:0.92rem;max-width:74ch;">{desc}</p>
 
-          <div class="meta-grid meta-grid-4">
+          <div class="meta-grid meta-grid-4 project-meta">
             <div class="meta-cell"><div class="meta-label">Звёзды</div><div class="meta-val">{_fmt_int(detail['stars'])}</div></div>
             <div class="meta-cell"><div class="meta-label">Язык</div><div class="meta-val">{_esc(detail.get('language'))}</div></div>
-            <div class="meta-cell"><div class="meta-label">Категория</div><div class="meta-val">{_esc(detail.get('category'))}</div></div>
+            <div class="meta-cell"><div class="meta-label">Категория</div><div class="meta-val">{_esc(_CATEGORY_LABELS.get(detail.get('category'), detail.get('category')))}</div></div>
             <div class="meta-cell"><div class="meta-label">Лицензия</div><div class="meta-val">{_esc(detail.get('license_spdx'))}</div></div>
-            <div class="meta-cell"><div class="meta-label">Создан на GitHub</div><div class="meta-val">{_esc(detail.get('created_at'))}</div></div>
-            <div class="meta-cell"><div class="meta-label">Впервые в Atlas</div><div class="meta-val">{_esc(detail.get('first_seen_day'))}</div></div>
+            <div class="meta-cell"><div class="meta-label">Создан на GitHub</div><div class="meta-val">{_esc(_short_ru_date(detail.get('created_at'), year=True))}</div></div>
+            <div class="meta-cell"><div class="meta-label">Впервые в Atlas</div><div class="meta-val">{_esc(_short_ru_date(detail.get('first_seen_day'), year=True))}</div></div>
             <div class="meta-cell"><div class="meta-label">Теги</div><div class="meta-val">{_esc(topics_text)}</div></div>
             <div class="meta-cell"><div class="meta-label">Статус проверки</div><div class="meta-val">{_esc(sec_label)}</div></div>
           </div>
@@ -961,7 +968,7 @@ def create_app(
 
         topbar_right = '<a class="ctrl-btn" href="/">← К ленте</a>'
         main_html = f"""
-        <main id="main-content" tabindex="-1" style="max-width:1040px;width:100%;margin-inline:auto;padding:1.5rem 1.25rem;flex:1;">
+        <main id="main-content" tabindex="-1" style="max-width:1240px;width:100%;margin-inline:auto;padding:1.5rem 1.25rem;flex:1;">
           <div class="content-head">
             <h1>Atlas Monitor <span class="day-summary">{st['day']} · UTC</span></h1>
             <a class="ctrl-btn" href="/monitor">Обновить</a>

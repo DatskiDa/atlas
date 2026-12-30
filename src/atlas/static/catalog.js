@@ -10,6 +10,15 @@
     try { localStorage.setItem(KEY, JSON.stringify([...set])); } catch {}
   };
 
+  const filterToggle = document.getElementById("filter-toggle");
+  const setFilters = open => filterToggle.setAttribute("aria-expanded", String(open));
+  filterToggle.onclick = () => setFilters(filterToggle.getAttribute("aria-expanded") !== "true");
+  document.getElementById("filters").addEventListener("click", event => {
+    if (event.target.closest(".nav-item") && window.matchMedia("(max-width: 860px)").matches) {
+      setFilters(false);
+      filterToggle.focus();
+    }
+  });
   let saved = loadSaved();
   let view = "overview";
   let activeCat = new URLSearchParams(window.location.search).get("category") || "";
@@ -92,9 +101,9 @@
       if (request.signal.aborted) return;
       page = result.page;
       list.innerHTML = result.html;
-      count.textContent = result.total;
+      count.textContent = result.total.toLocaleString("ru-RU");
       info.textContent = result.total
-        ? `Страница ${page} из ${result.pages} · ${(page - 1) * result.size + 1}–${Math.min(page * result.size, result.total)} из ${result.total}`
+        ? `Страница ${page} из ${result.pages} · ${(page - 1) * result.size + 1}–${Math.min(page * result.size, result.total)} из ${result.total.toLocaleString("ru-RU")}`
         : "Нет подходящих проектов";
       prev.disabled = page <= 1;
       next.disabled = page >= result.pages;
@@ -126,6 +135,10 @@
     };
     viewTitle.textContent = titles[view] || "Обзор дня";
     exportBar.hidden = view !== "saved";
+    const choices = [...document.querySelectorAll(".js-cat[aria-pressed=true], .js-lang[aria-pressed=true]")]
+      .filter(btn => btn.dataset.cat || btn.dataset.lang)
+      .map(btn => btn.firstElementChild.textContent.trim());
+    filterToggle.firstChild.textContent = choices.length ? choices.join(" · ") : "Разделы и фильтры";
 
     secNew.hidden = !(view === "overview" || view === "new");
     secGrow.hidden = !(view === "overview" || view === "growing");
@@ -260,7 +273,7 @@
     backdrop.classList.add("is-open");
     drawer.setAttribute("aria-hidden", "false");
     peekPageLink.href = `/project/${repoId}`;
-    peekBody.innerHTML = '<p style="color:var(--muted);font-family:var(--mono);font-size:0.8rem;">Загрузка сведений из SQLite…</p>';
+    peekBody.innerHTML = '<p style="color:var(--muted);font-family:var(--mono);font-size:0.8rem;">Загрузка проекта…</p>';
     try {
       const resp = await fetch(`/api/projects/${repoId}`);
       if (!resp.ok) throw new Error("HTTP " + resp.status);
@@ -460,7 +473,7 @@
   const syncAutoTranslateUI = () => {
     if (!autoTrBtn) return;
     autoTrBtn.setAttribute("aria-pressed", autoTranslate ? "true" : "false");
-    autoTrBtn.textContent = autoTranslate ? "RU: Вкл" : "RU: Выкл";
+    autoTrBtn.textContent = autoTranslate ? "Перевод включён" : "Перевод";
     autoTrBtn.style.borderColor = autoTranslate ? "var(--accent-border)" : "";
     autoTrBtn.style.color = autoTranslate ? "var(--accent)" : "";
   };

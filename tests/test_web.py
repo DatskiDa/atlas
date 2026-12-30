@@ -133,6 +133,16 @@ class TestStage6Web(unittest.TestCase):
                 })
                 self.assertIsNone(data["success_pct"])
 
+    def test_chart_leaves_missing_days_open(self):
+        from atlas.web import _render_sparkline
+        chart = _render_sparkline([
+            {"obs_day": "2026-12-01", "stars": 1},
+            {"obs_day": "2026-12-02", "stars": 2},
+            {"obs_day": "2026-12-05", "stars": 8},
+        ])
+        self.assertEqual(chart.count("<polyline"), 2)
+        self.assertEqual(chart.count("<circle"), 3)
+
     def test_static_assets(self):
         with tempfile.TemporaryDirectory() as tmp:
             with TestClient(create_app(Path(tmp) / "atlas.db")) as client:
