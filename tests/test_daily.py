@@ -1,5 +1,6 @@
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,6 +9,21 @@ from atlas import daily, storage
 
 
 class DailyTests(unittest.TestCase):
+    @patch("atlas.daily.cli.main")
+    def test_published_day_skips_network(self, command):
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "test.db"
+            conn = storage.connect(db)
+            try:
+                storage.init_db(conn)
+                conn.execute("INSERT INTO feed_editions(feed_date) VALUES (?)",
+                             (daily.cli.utc_now_iso()[:10],))
+                conn.commit()
+            finally:
+                conn.close()
+            self.assertEqual(daily.collect(db, 10, 40), 0)
+            command.assert_not_called()
+
     def test_rotation(self):
         conn = storage.connect(":memory:")
         self.addCleanup(conn.close)

@@ -2,13 +2,20 @@
 
 import argparse
 import logging
+from contextlib import closing
 from pathlib import Path
 
-from atlas import cli
+from atlas import cli, storage
 
 
 def collect(db: Path, per_profile: int, refresh_limit: int) -> int:
     day = cli.utc_now_iso()[:10]
+    if db.is_file():
+        with closing(storage.connect(db)) as conn:
+            storage.init_db(conn)
+            if conn.execute("SELECT 1 FROM feed_editions WHERE feed_date = ?", (day,)).fetchone():
+                logging.info("Already published for %s", day)
+                return 0
     logging.info("Discovery for %s", day)
     args = ["--db", str(db)]
     code = cli.main([*args, "--discover", "--per-profile", str(per_profile)])
